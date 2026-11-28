@@ -1,0 +1,40 @@
+name: Publish Naiwa Companion v1.8.0
+on:
+  push:
+    branches: [release-upload/v1.8.0]
+    paths: [.release-upload/**, .github/workflows/publish-v1-8-0.yml]
+concurrency:
+  group: publish-naiwa-v1.8.0
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'iloveqjh/naiwa-companion'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish approved package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TARGET: 4850575d7e4695f128cc6ae220ce8fad72bd3f55
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v1.8.0
+          zip=NaiwaCompanion-Windows-v1.8.0.zip
+          (cd .release-upload && sha256sum --check SHA256SUMS.txt)
+          notes="$RUNNER_TEMP/naiwa-v1.8.0-notes.md"
+          sed 's|](../|](https://github.com/iloveqjh/naiwa-companion/blob/v1.8.0/docs/|g' docs/releases/v1.8.0.md > "$notes"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_TARGET" \
+            --title "奶蛙陪伴 1.8.0" --notes-file "$notes" --draft \
+            ".release-upload/$zip" ".release-upload/SHA256SUMS.txt"
+          received="$RUNNER_TEMP/naiwa-v1.8.0-assets"
+          mkdir "$received"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$zip" --pattern SHA256SUMS.txt --dir "$received"
+          cmp .release-upload/SHA256SUMS.txt "$received/SHA256SUMS.txt"
+          (cd "$received" && sha256sum --check SHA256SUMS.txt)
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
