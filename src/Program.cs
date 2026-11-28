@@ -43,7 +43,9 @@ namespace NaiwaCompanion
                 }
                 if (Array.IndexOf(args, "--quit") >= 0) { Desktop.PostMessage(Desktop.FindWindow(null, Desktop.WindowName), 0x10, IntPtr.Zero, IntPtr.Zero); return; }
                 Preferences prefs = Preferences.Load(); string folder = Argument(args, "--assets");
-                if (folder == null) folder = !String.IsNullOrEmpty(prefs.ThemeFolder) && File.Exists(Path.Combine(prefs.ThemeFolder, "theme.nct")) ? prefs.ThemeFolder : File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "素材.nwp")) ? AppDomain.CurrentDomain.BaseDirectory : prefs.Assets;
+                if (folder == null) folder = ThemeLibrary.HasPackage(prefs.ThemeFolder, "theme.nct")
+                    ? prefs.ThemeFolder
+                    : ThemeLibrary.ClassicFolder(prefs.Assets, AppDomain.CurrentDomain.BaseDirectory);
                 output = Argument(args, "--self-test");
                 if (output != null) { Environment.ExitCode = SelfTests.Run(folder, output); return; }
                 output = Argument(args, "--render");
@@ -53,7 +55,18 @@ namespace NaiwaCompanion
                 bool first;
                 using (Mutex single = new Mutex(true, "Local\\NaiwaCompanion.1", out first))
                 {
-                    if (!first) { int message = Array.IndexOf(args, "--show-todos") >= 0 ? Desktop.TodoMessage : Array.IndexOf(args, "--show-snippets") >= 0 ? Desktop.SnippetsMessage : Array.IndexOf(args, "--show-converter") >= 0 ? Desktop.ConvertMessage : Array.IndexOf(args, "--show-pocket") >= 0 ? Desktop.PocketMessage : Array.IndexOf(args, "--say") >= 0 ? Desktop.SayMessage : Desktop.WakeMessage; Desktop.PostMessage(Desktop.FindWindow(null, Desktop.WindowName), message, IntPtr.Zero, IntPtr.Zero); return; }
+                    if (!first)
+                    {
+                        int message = Array.IndexOf(args, "--show-todos") >= 0 ? Desktop.TodoMessage
+                            : Array.IndexOf(args, "--show-snippets") >= 0 ? Desktop.SnippetsMessage
+                            : Array.IndexOf(args, "--show-converter") >= 0 ? Desktop.ConvertMessage
+                            : Array.IndexOf(args, "--show-pocket") >= 0 ? Desktop.PocketMessage
+                            : Array.IndexOf(args, "--show-themes") >= 0 ? Desktop.ThemesMessage
+                            : Array.IndexOf(args, "--show-focus") >= 0 ? Desktop.FocusMessage
+                            : Array.IndexOf(args, "--say") >= 0 ? Desktop.SayMessage : Desktop.WakeMessage;
+                        Desktop.PostMessage(Desktop.FindWindow(null, Desktop.WindowName), message, IntPtr.Zero, IntPtr.Zero);
+                        return;
+                    }
                     Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) { Report(e.Exception); Application.Exit(); };
                     Theme theme = null;
                     try { theme = new Theme(folder); }
@@ -79,6 +92,8 @@ namespace NaiwaCompanion
                         if (Array.IndexOf(args, "--show-snippets") >= 0) pet.Shown += delegate { pet.ShowSnippets(false); };
                         if (Array.IndexOf(args, "--show-converter") >= 0) pet.Shown += delegate { pet.ShowConverter(); };
                         if (Array.IndexOf(args, "--show-pocket") >= 0) pet.Shown += delegate { pet.ShowPocket(); };
+                        if (Array.IndexOf(args, "--show-themes") >= 0) pet.Shown += delegate { pet.ShowThemes(); };
+                        if (Array.IndexOf(args, "--show-focus") >= 0) pet.Shown += delegate { pet.ShowFocus(); };
                         if (Array.IndexOf(args, "--say") >= 0) pet.Shown += delegate { if (pet.Speech != null) pet.Speech.ManualLine(pet.Bounds, prefs.AlwaysOnTop); };
                         Application.Run(pet);
                     }

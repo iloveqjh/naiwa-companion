@@ -15,6 +15,18 @@ namespace NaiwaCompanion
         internal const int TodoMessage = 0x8009;
         internal const int SnippetsMessage = 0x800A, ConvertMessage = 0x800B, SayMessage = 0x800C;
         internal const int PocketMessage = 0x800D;
+        internal const int ThemesMessage = 0x800E;
+        internal const int FocusMessage = 0x800F;
+        internal const int SessionChangeMessage = 0x2B1, PowerMessage = 0x218;
+        internal const int SessionConsoleConnect = 1, SessionConsoleDisconnect = 2, SessionRemoteConnect = 3, SessionRemoteDisconnect = 4;
+        internal const int SessionLock = 7, SessionUnlock = 8;
+        internal const int PowerSuspend = 4, PowerResume = 7, PowerResumeAutomatic = 18;
+        [DllImport("wtsapi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool WTSRegisterSessionNotification(IntPtr window, int flags);
+        [DllImport("wtsapi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool WTSUnRegisterSessionNotification(IntPtr window);
         [StructLayout(LayoutKind.Sequential)] internal struct XY { internal int X, Y; internal XY(int x, int y) { X = x; Y = y; } }
         [StructLayout(LayoutKind.Sequential)] internal struct WH { internal int W, H; internal WH(int w, int h) { W = w; H = h; } }
         [StructLayout(LayoutKind.Sequential)] internal struct Box { internal int L, T, R, B; }

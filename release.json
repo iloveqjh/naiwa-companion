@@ -1,12 +1,13 @@
 {
   "schemaVersion": 1,
-  "version": "1.7.1",
+  "version": "1.8.0",
   "platform": "windows",
   "architecture": "anycpu",
-  "downloadUrl": "https://github.com/iloveqjh/naiwa-companion/releases/download/v1.7.1/NaiwaCompanion-Windows-v1.7.1.zip",
-  "sha256": "1BF8A59F5768E29A46B6E750096F7637EC32E0611DDA043A955A46B93AF02AA9",
+  "downloadUrl": "https://github.com/iloveqjh/naiwa-companion/releases/download/v1.8.0/NaiwaCompanion-Windows-v1.8.0.zip",
+  "sha256": "3C32A8B35F2239084631F1794F9F8161DA43C81B80D3BCA5EC770F0C5CF5FE03",
   "entrypoint": "NaiwaCompanion.exe",
   "originalAssetsBundled": false,
   "originalAssetsManifest": "https://raw.githubusercontent.com/iloveqjh/naiwa-companion/main/assets-source.json",
-  "sourceLicense": "MIT"
+  "sourceLicense": "MIT",
+  "executableSha256": "076CF63B82D9DBB54FF8167982EC090568BB37E50E59CEF3E1D685E93680CF2A"
 }

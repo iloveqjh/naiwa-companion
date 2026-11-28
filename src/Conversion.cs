@@ -93,7 +93,42 @@ namespace NaiwaCompanion
             return "";
         }
         internal static string Hash(string file)
-        { using (SHA256 hash = SHA256.Create()) using (FileStream stream = File.OpenRead(file)) return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", ""); }
+        { return Hash(file, CancellationToken.None); }
+        private static string Hash(string file, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            using (SHA256 hash = SHA256.Create())
+            using (FileStream stream = File.OpenRead(file))
+            {
+                if (!cancel.CanBeCanceled) return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+                byte[] buffer = new byte[128 * 1024];
+                int read;
+                while ((read = stream.Read(buffer, 0, buffer.Length)) != 0)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    hash.TransformBlock(buffer, 0, read, buffer, 0);
+                }
+                cancel.ThrowIfCancellationRequested();
+                hash.TransformFinalBlock(buffer, 0, 0);
+                return BitConverter.ToString(hash.Hash).Replace("-", "");
+            }
+        }
+        private static void CopySnapshot(string source, string snapshot, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            using (FileStream input = File.OpenRead(source))
+            using (FileStream output = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                byte[] buffer = new byte[128 * 1024];
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    output.Write(buffer, 0, read);
+                }
+                cancel.ThrowIfCancellationRequested();
+            }
+        }
         internal static string Quote(string value)
         {
             StringBuilder result = new StringBuilder("\""); int slashes = 0;
@@ -117,12 +152,16 @@ namespace NaiwaCompanion
             ConversionReceipt result = new ConversionReceipt();
             try
             {
+                cancel.ThrowIfCancellationRequested();
                 if (!File.Exists(source)) throw new IOException("找不到原文件。");
                 string unavailable = Availability(source, target, tools); if (unavailable.Length > 0) throw new InvalidOperationException(unavailable);
                 if (new FileInfo(source).Length == 0 || new FileInfo(source).Length > 16L * 1024 * 1024 * 1024) throw new IOException("文件为空或超过 16 GB，未开始转换。");
                 Directory.CreateDirectory(root); stage = Path.Combine(root, ".naiwa-work-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(stage);
-                status("复制原文件…"); string sourceHash = Hash(source), input = Path.Combine(stage, "input" + Path.GetExtension(source)); File.Copy(source, input); File.SetAttributes(input, FileAttributes.Normal);
-                if (Hash(input) != sourceHash || Hash(source) != sourceHash) throw new IOException("复制期间原文件发生变化，请保存文件后重试。");
+                status("检查原文件…");
+                string sourceHash = Hash(source, cancel), input = Path.Combine(stage, "input" + Path.GetExtension(source));
+                status("复制工作副本…");
+                CopySnapshot(source, input, cancel);
+                if (Hash(input, cancel) != sourceHash || Hash(source, cancel) != sourceHash) throw new IOException("复制期间原文件发生变化，请保存文件后重试。");
                 string jobFile = Path.Combine(stage, "job.json");
                 ConversionJob job = new ConversionJob { Input = input, Format = target, Work = Path.Combine(stage, "result"), ResultFile = Path.Combine(stage, "result.json"), ProcessFile = Path.Combine(stage, "processes.json"), Tools = tools };
                 processFile = job.ProcessFile;
@@ -140,7 +179,7 @@ namespace NaiwaCompanion
                     result = ReadJson<ConversionReceipt>(job.ResultFile);
                     if (!result.Success || worker.ExitCode != 0) throw new IOException(String.IsNullOrEmpty(result.Error) ? "转换未通过校验。" : result.Error);
                 }
-                if (Hash(source) != sourceHash) throw new IOException("转换期间原文件发生变化，结果未交付；请保存后重试。");
+                if (Hash(source, cancel) != sourceHash) throw new IOException("转换期间原文件发生变化，结果未交付；请保存后重试。");
                 cancel.ThrowIfCancellationRequested(); status("保存已校验结果…");
                 string baseName = Path.GetFileNameWithoutExtension(source) + "_转换";
                 if (result.Files.Count == 1)
@@ -149,6 +188,7 @@ namespace NaiwaCompanion
                     for (int i = 0; ; i++)
                     {
                         string destination = Path.Combine(root, baseName + (i == 0 ? "" : " (" + (i + 1) + ")") + Path.GetExtension(produced));
+                        cancel.ThrowIfCancellationRequested();
                         try { File.Move(produced, destination); result.Output = destination; break; } catch (IOException) { if (!File.Exists(destination) && !Directory.Exists(destination)) throw; }
                     }
                 }
@@ -158,6 +198,7 @@ namespace NaiwaCompanion
                     for (int i = 0; ; i++)
                     {
                         string destination = Path.Combine(root, baseName + "_" + target.ToUpperInvariant() + (i == 0 ? "" : " (" + (i + 1) + ")"));
+                        cancel.ThrowIfCancellationRequested();
                         try { Directory.Move(job.Work, destination); result.Output = destination; break; } catch (IOException) { if (!Directory.Exists(destination) && !File.Exists(destination)) throw; }
                     }
                 }

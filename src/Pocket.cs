@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -44,11 +45,125 @@ namespace NaiwaCompanion
         internal bool Cancelled;
         internal string Message { get { return "已暂存 " + Saved.Count + " 项" + (AlreadyHere > 0 ? "，" + AlreadyHere + " 项已在口袋里" : "") + (Errors.Count > 0 ? "，" + Errors.Count + " 项未保存" : "") + (Cancelled ? "；已取消剩余项目" : "") + "。原文件保留。"; } }
     }
+    internal sealed class PocketPin
+    {
+        public string Name;
+        public long CreatedUtcTicks;
+        public bool IsFolder;
+    }
+
+    internal sealed class PocketPinDocument
+    {
+        public int Version = 1;
+        public List<PocketPin> Items = new List<PocketPin>();
+    }
+
     internal sealed class PocketStore
     {
         internal const string PendingPrefix = ".naiwa-pending-";
         internal readonly string Root;
-        internal PocketStore(string root) { Root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar; }
+        private readonly LocalData<PocketPinDocument> pinData;
+        private readonly Dictionary<string, PocketPin> pins = new Dictionary<string, PocketPin>(StringComparer.OrdinalIgnoreCase);
+
+        internal PocketStore(string root, string dataDirectory = null)
+        {
+            Root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string path = dataDirectory == null ? null : Path.Combine(dataDirectory, "pocket-pins-" + RootKey(Root) + ".json");
+            pinData = new LocalData<PocketPinDocument>(path, ValidPins);
+            foreach (PocketPin pin in pinData.Value.Items) pins.Add(pin.Name, pin);
+        }
+
+        internal bool CanPin { get { return !pinData.ReadOnly; } }
+        internal string PinNotice { get { return pinData.Notice; } }
+
+        private static string RootKey(string root)
+        {
+            // An absolute, case-insensitive directory identity keeps distinct configured pockets separate.
+            string canonical = root.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar).ToUpperInvariant();
+            using (SHA256 sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(canonical))).Replace("-", "").ToLowerInvariant();
+        }
+
+        private static bool ValidPins(PocketPinDocument value)
+        {
+            if (value.Version != 1 || value.Items == null) return false;
+            HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (PocketPin pin in value.Items)
+            {
+                if (pin == null || String.IsNullOrEmpty(pin.Name) || pin.Name == "." || pin.Name == ".."
+                    || pin.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                    || pin.Name.StartsWith(PendingPrefix, StringComparison.OrdinalIgnoreCase)
+                    || pin.CreatedUtcTicks < DateTime.MinValue.Ticks || pin.CreatedUtcTicks > DateTime.MaxValue.Ticks
+                    || !names.Add(pin.Name)) return false;
+            }
+            return true;
+        }
+
+        internal bool IsPinned(FileSystemInfo item)
+        {
+            PocketPin pin;
+            return pins.TryGetValue(item.Name, out pin)
+                && pin.IsFolder == (item is DirectoryInfo) && pin.CreatedUtcTicks == item.CreationTimeUtc.Ticks;
+        }
+
+        internal static bool SameItem(FileSystemInfo first, FileSystemInfo second)
+        {
+            return first != null && second != null
+                && String.Equals(first.FullName, second.FullName, StringComparison.OrdinalIgnoreCase)
+                && (first is DirectoryInfo) == (second is DirectoryInfo)
+                && first.CreationTimeUtc == second.CreationTimeUtc;
+        }
+
+        internal bool SetPinned(FileSystemInfo item, bool pin, out string error)
+        {
+            error = "";
+            if (pinData.ReadOnly)
+            {
+                error = pinData.Notice;
+                return false;
+            }
+
+            try
+            {
+                string parent = Path.GetDirectoryName(item.FullName);
+                FileSystemInfo current = item is DirectoryInfo
+                    ? (FileSystemInfo)new DirectoryInfo(item.FullName)
+                    : new FileInfo(item.FullName);
+                if (parent == null || !String.Equals(parent.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, Root, StringComparison.OrdinalIgnoreCase)
+                    || item.Name.StartsWith(PendingPrefix, StringComparison.OrdinalIgnoreCase)
+                    || !current.Exists || !SameItem(current, item))
+                {
+                    error = "该项目已移走或已被替换，请刷新后重新选择。";
+                    return false;
+                }
+
+                if (IsPinned(current) == pin) return true;
+                PocketPinDocument next = pinData.Copy();
+                next.Items.RemoveAll(old => String.Equals(old.Name, current.Name, StringComparison.OrdinalIgnoreCase));
+                PocketPin updated = null;
+                if (pin)
+                {
+                    updated = new PocketPin { Name = current.Name, IsFolder = current is DirectoryInfo, CreatedUtcTicks = current.CreationTimeUtc.Ticks };
+                    next.Items.Add(updated);
+                }
+
+                if (!pinData.Save(next))
+                {
+                    error = pinData.Error;
+                    return false;
+                }
+
+                if (pin) pins[current.Name] = updated;
+                else pins.Remove(current.Name);
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = "未能更新置顶：" + e.Message;
+                return false;
+            }
+        }
+
         internal static bool Inside(string path, string directory)
         { string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar), root = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar); return full.Equals(root, StringComparison.OrdinalIgnoreCase) || full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase); }
         internal FileSystemInfo[] Items()
@@ -56,7 +171,14 @@ namespace NaiwaCompanion
             if (!Directory.Exists(Root)) return new FileSystemInfo[0];
             List<FileSystemInfo> items = new List<FileSystemInfo>();
             foreach (FileSystemInfo item in new DirectoryInfo(Root).GetFileSystemInfos()) if (!item.Name.StartsWith(PendingPrefix, StringComparison.OrdinalIgnoreCase)) items.Add(item);
-            items.Sort(delegate(FileSystemInfo a, FileSystemInfo b) { return b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc); }); return items.ToArray();
+            items.Sort(delegate(FileSystemInfo a, FileSystemInfo b)
+            {
+                int pin = IsPinned(b).CompareTo(IsPinned(a));
+                if (pin != 0) return pin;
+                int modified = b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc);
+                return modified != 0 ? modified : StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name);
+            });
+            return items.ToArray();
         }
         internal PocketReceipt Stash(string[] sources, CancellationToken cancellation, Action<string> progress)
         {
@@ -157,17 +279,61 @@ namespace NaiwaCompanion
 
     internal sealed class DropChoiceForm : UtilityForm
     {
-        internal DropChoiceForm(string[] paths, Action<string[]> stash, Action<string[]> convert, Action browse) : base("奶蛙 · 收到文件啦", 590, 330)
+        internal DropChoiceForm(string[] paths, Action<string[]> stash, Action<string[]> convert, Action browse)
+            : base("奶蛙 · 处理拖入的文件", 596, 348)
         {
-            LabelAt("收到 " + paths.Length + " 项，想怎么处理？", 22, 18, 546, 32).Font = new Font(Font.FontFamily, 14, FontStyle.Bold);
-            ListBox list = new ListBox { IntegralHeight = false, HorizontalScrollbar = true, AccessibleName = "拖入的文件" }; list.SetBounds(U(22), U(63), U(546), U(115)); Controls.Add(list);
+            Ui.Setup(this, false);
+            int listHeight = Math.Max(2, Math.Min(paths.Length, 5)) * 23 + 18;
+            int hintAt = 68 + listHeight + 14;
+            int actionsAt = hintAt + 68;
+            ClientSize = new Size(U(596), U(actionsAt + 62));
+            LabelAt("收到 " + paths.Length + " 项", 24, 18, 548, 36).Font = Ui.Title;
+            Panel card = Ui.Card();
+            card.SetBounds(U(24), U(68), U(548), U(listHeight));
+            Controls.Add(card);
+
+            ListBox incoming = new ListBox
+            {
+                IntegralHeight = false,
+                HorizontalScrollbar = true,
+                SelectionMode = SelectionMode.None,
+                BorderStyle = BorderStyle.None,
+                BackColor = Ui.Surface,
+                ForeColor = Ui.Text,
+                AccessibleName = "拖入的文件"
+            };
+            incoming.SetBounds(U(10), U(9), U(528), U(listHeight - 18));
+            card.Controls.Add(incoming);
             List<string> supported = new List<string>();
-            foreach (string path in paths) { list.Items.Add(Path.GetFileName(path.TrimEnd('\\'))); if (File.Exists(path) && Conversion.Targets(path).Count > 0) supported.Add(path); }
-            LabelAt("暂存会复制到文件口袋，原文件保留。\n" + supported.Count + " 项可进入格式转换，其余项目可暂存。", 22, 191, 546, 53);
-            ButtonAt("暂存到文件口袋", 22, 259, 170, delegate { Hide(); stash(paths); });
-            Button conversion = ButtonAt("转换格式…", 204, 259, 124, delegate { Hide(); convert(supported.ToArray()); }); conversion.Enabled = supported.Count > 0;
-            ButtonAt("查看口袋", 340, 259, 108, delegate { Hide(); browse(); });
-            ButtonAt("取消", 460, 259, 108, delegate { Hide(); });
+            foreach (string path in paths)
+            {
+                string name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                incoming.Items.Add(String.IsNullOrEmpty(name) ? path : name);
+                if (File.Exists(path) && Conversion.Targets(path).Count > 0) supported.Add(path);
+            }
+
+            string note = "暂存会将项目复制到文件口袋，原件留在原处。";
+            if (supported.Count == 0) note += Environment.NewLine + "这批项目没有可转换的文件。";
+            else if (supported.Count < paths.Length)
+                note += Environment.NewLine + "其中 " + supported.Count + " 项可转换格式。";
+            Label hint = LabelAt(note, 24, hintAt, 548, 54);
+            hint.ForeColor = Ui.Muted;
+
+            AddAction("暂存到文件口袋", 24, actionsAt, 158, true, delegate { Hide(); stash(paths); });
+            Button convertButton = AddAction("转换格式…", 192, actionsAt, 126, false, delegate { Hide(); convert(supported.ToArray()); });
+            convertButton.Enabled = supported.Count > 0;
+            AddAction("查看口袋", 328, actionsAt, 112, false, delegate { Hide(); browse(); });
+            CancelButton = AddAction("取消", 484, actionsAt, 88, false, delegate { Hide(); });
+        }
+
+        private Button AddAction(string text, int x, int y, int width, bool primary, EventHandler click)
+        {
+            Button button = Ui.Button(text, primary);
+            button.AutoSize = false;
+            button.SetBounds(U(x), U(y), U(width), U(38));
+            button.Click += click;
+            Controls.Add(button);
+            return button;
         }
     }
 
@@ -175,75 +341,403 @@ namespace NaiwaCompanion
     {
         private readonly PocketStore store;
         private readonly ListView files = new ListView();
-        private readonly Label status, location;
-        private readonly Button add, convert;
+        private readonly TextBox search = new TextBox();
+        private readonly Panel empty;
+        private readonly Label status, count, description, emptyTitle, emptyHelp;
+        private readonly Button add, convert, locate, cancel, details, clearSearch, pin;
+        private readonly ToolTip tips = new ToolTip();
         private CancellationTokenSource cancellation;
         private Task<PocketReceipt> copyTask;
+        private IList<string> failures;
+        private FileSystemInfo[] entries = new FileSystemInfo[0];
+        private bool refreshing, readFailed;
         internal event EventHandler Finished;
         internal string CompletionMessage;
         private readonly Action<string[]> conversion;
         internal bool Busy { get { return copyTask != null; } }
-        internal PocketForm(PocketStore pocket, Action<string[]> onConvert) : base("奶蛙 · 文件口袋", 704, 504)
+
+        internal PocketForm(PocketStore pocket, Action<string[]> onConvert) : base("奶蛙 · 文件口袋", 744, 508)
         {
-            store = pocket; conversion = onConvert;
-            LabelAt("文件口袋", 20, 15, 400, 30).Font = new Font(Font.FontFamily, 15, FontStyle.Bold);
-            LabelAt("拖入文件或文件夹暂存；双击在资源管理器中定位。", 20, 54, 664, 25);
-            location = LabelAt(store.Root, 20, 86, 664, 40); location.AutoEllipsis = true;
-            add = ButtonAt("添加文件…", 20, 134, 118, delegate { using (OpenFileDialog dialog = new OpenFileDialog { Multiselect = true, Title = "复制到文件口袋" }) if (dialog.ShowDialog(this) == DialogResult.OK) StashFiles(dialog.FileNames); });
-            ButtonAt("打开文件夹", 150, 134, 118, delegate { TryAction(store.OpenFolder); });
-            ButtonAt("刷新", 280, 134, 80, delegate { RefreshFiles(); });
-            ButtonAt("取消暂存", 574, 134, 110, delegate { if (cancellation != null) cancellation.Cancel(); });
-            files.SetBounds(U(20), U(181), U(664), U(214)); files.View = View.Details; files.FullRowSelect = true; files.HideSelection = false; files.ShowItemToolTips = true; files.AccessibleName = "口袋文件列表";
-            files.Columns.Add("名称", U(294)); files.Columns.Add("类型", U(88)); files.Columns.Add("大小", U(100)); files.Columns.Add("修改时间", U(155)); Controls.Add(files);
+            store = pocket;
+            conversion = onConvert;
+            Ui.Setup(this, false);
+            LabelAt("文件口袋", 24, 18, 696, 36).Font = Ui.Title;
+            description = LabelAt("", 24, 58, 696, 25);
+            description.ForeColor = Ui.Muted;
+
+            add = AddAction("添加文件…", 24, 101, 116, true, delegate { ChooseFiles(); });
+            AddAction("打开文件夹", 150, 101, 116, false, delegate { TryAction(store.OpenFolder); });
+            AddAction("刷新", 276, 101, 76, false, delegate { RefreshFiles(); });
+            Label searchLabel = LabelAt("搜索文件名", 378, 78, 240, 20);
+            searchLabel.Font = Ui.Small;
+            searchLabel.ForeColor = Ui.Muted;
+            Panel searchFrame = Ui.Card();
+            searchFrame.SetBounds(U(376), U(101), U(266), U(38));
+            searchFrame.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen edge = new Pen(search.Focused ? Ui.Accent : Ui.Border))
+                    e.Graphics.DrawRectangle(edge, 0, 0, searchFrame.Width - 1, searchFrame.Height - 1);
+            };
+            searchFrame.Click += delegate { search.Focus(); };
+            search.AccessibleName = "搜索文件名";
+            search.BorderStyle = BorderStyle.None;
+            search.BackColor = Ui.Surface;
+            search.ForeColor = Ui.Text;
+            search.SetBounds(U(10), U(10), U(246), U(24));
+            search.GotFocus += delegate { searchFrame.Invalidate(); };
+            search.LostFocus += delegate { searchFrame.Invalidate(); };
+            search.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode != Keys.Escape || search.TextLength == 0) return;
+                e.SuppressKeyPress = true;
+                search.Clear();
+            };
+            searchFrame.Controls.Add(search);
+            Controls.Add(searchFrame);
+            clearSearch = AddAction("清空", 652, 101, 68, false, delegate { search.Clear(); search.Focus(); });
+            count = LabelAt("", 512, 398, 208, 21);
+            count.Font = Ui.Small;
+            count.TextAlign = ContentAlignment.MiddleRight;
+            count.ForeColor = Ui.Muted;
+
+            Ui.StyleList(files);
+            files.SetBounds(U(24), U(151), U(696), U(240));
+            files.View = View.Details;
+            files.FullRowSelect = true;
+            files.HideSelection = false;
+            files.ShowItemToolTips = true;
+            files.AccessibleName = "口袋文件列表";
+            files.Columns.Add("名称", U(274));
+            files.Columns.Add("类型", U(84));
+            files.Columns.Add("大小", U(94));
+            files.Columns.Add("修改时间", U(156));
+            files.Columns.Add("状态", U(64));
+            Controls.Add(files);
             files.DoubleClick += delegate { RevealSelected(); };
-            convert = ButtonAt("转换所选文件…", 20, 410, 156, delegate { ConvertSelected(); });
-            ButtonAt("定位所选项目", 188, 410, 144, delegate { RevealSelected(); });
-            status = LabelAt("文件保存在本机，不会自动删除。", 20, 459, 664, 35); status.AutoEllipsis = true;
-            AllowDrop = files.AllowDrop = true;
-            DragEventHandler enter = delegate(object sender, DragEventArgs e) { e.Effect = !Busy && e.Data.GetDataPresent(DataFormats.FileDrop) && (e.AllowedEffect & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy : DragDropEffects.None; };
-            DragEventHandler drop = delegate(object sender, DragEventArgs e) { if (!Busy && e.Data.GetDataPresent(DataFormats.FileDrop)) StashFiles((string[])e.Data.GetData(DataFormats.FileDrop)); };
-            DragEnter += enter; files.DragEnter += enter; DragDrop += drop; files.DragDrop += drop;
-            Activated += delegate { RefreshFiles(); }; RefreshFiles();
+            files.SelectedIndexChanged += delegate { if (!refreshing) UpdateActions(); };
+
+            empty = Ui.Card();
+            empty.SetBounds(U(24), U(151), U(696), U(240));
+            emptyTitle = CenteredLabel("", Ui.Heading, Ui.Text, 77);
+            emptyHelp = CenteredLabel("", Ui.Body, Ui.Muted, 111);
+            empty.Controls.Add(emptyTitle);
+            empty.Controls.Add(emptyHelp);
+            Controls.Add(empty);
+            empty.BringToFront();
+
+            Label location = LabelAt(store.Root, 24, 398, 468, 20);
+            location.Font = Ui.Small;
+            location.ForeColor = Ui.Muted;
+            location.AutoEllipsis = true;
+            location.AccessibleName = "文件口袋位置";
+            tips.SetToolTip(location, store.Root);
+
+            locate = AddAction("定位所选项目", 24, 429, 124, false, delegate { RevealSelected(); });
+            convert = AddAction("转换所选文件…", 158, 429, 140, false, delegate { ConvertSelected(); });
+            pin = AddAction("置顶", 308, 429, 108, false, delegate { TogglePin(); });
+            pin.AccessibleName = "管理所选项目的置顶";
+            cancel = AddAction("取消暂存", 608, 429, 112, false, delegate
+            {
+                if (cancellation == null) return;
+                cancellation.Cancel();
+                cancel.Enabled = false;
+                SetStatus("正在取消暂存…", false);
+            });
+            details = AddAction("查看失败详情", 580, 429, 140, false, delegate
+            {
+                MessageBox.Show(this, String.Join(Environment.NewLine, failures), "未能暂存的项目", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            });
+            status = LabelAt("", 24, 474, 696, 26);
+            status.AutoEllipsis = true;
+            if (store.PinNotice.Length > 0) SetStatus(store.PinNotice, !store.CanPin);
+
+            EnableDrop(this);
+            EnableDrop(files);
+            EnableDrop(empty);
+            EnableDrop(emptyTitle);
+            EnableDrop(emptyHelp);
+            search.TextChanged += delegate { RebuildList(false); };
+            Activated += delegate { RefreshFiles(); };
+            RefreshFiles();
         }
-        internal void RefreshFiles()
+
+        private Label CenteredLabel(string text, Font font, Color color, int y)
         {
+            Label label = new Label { Text = text, Font = font, ForeColor = color, TextAlign = ContentAlignment.MiddleCenter };
+            label.SetBounds(0, U(y), empty.Width, U(26));
+            return label;
+        }
+
+        private Button AddAction(string text, int x, int y, int width, bool primary, EventHandler click)
+        {
+            Button button = Ui.Button(text, primary);
+            button.AutoSize = false;
+            button.SetBounds(U(x), U(y), U(width), U(38));
+            button.Click += click;
+            Controls.Add(button);
+            return button;
+        }
+
+        private void EnableDrop(Control target)
+        {
+            target.AllowDrop = true;
+            target.DragEnter += delegate(object sender, DragEventArgs e)
+            {
+                if (!Busy && e.Data.GetDataPresent(DataFormats.FileDrop) && (e.AllowedEffect & DragDropEffects.Copy) != 0)
+                    e.Effect = DragDropEffects.Copy;
+                else
+                    e.Effect = DragDropEffects.None;
+            };
+            target.DragDrop += delegate(object sender, DragEventArgs e)
+            {
+                if (!Busy && (e.AllowedEffect & DragDropEffects.Copy) != 0 && e.Data.GetDataPresent(DataFormats.FileDrop))
+                    StashFiles((string[])e.Data.GetData(DataFormats.FileDrop));
+            };
+        }
+
+        private void ChooseFiles()
+        {
+            using (OpenFileDialog dialog = new OpenFileDialog { Multiselect = true, Title = "添加到文件口袋" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) StashFiles(dialog.FileNames);
+        }
+
+        internal void RefreshFiles() { RebuildList(true); }
+
+        private void RebuildList(bool rescan)
+        {
+            string query = search.Text.Trim();
+            Dictionary<string, FileSystemInfo> selected = new Dictionary<string, FileSystemInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (ListViewItem row in files.SelectedItems)
+            {
+                FileSystemInfo item = (FileSystemInfo)row.Tag;
+                selected.Add(item.FullName, item);
+            }
+            ListViewItem previousFocus = files.FocusedItem;
+            FileSystemInfo focused = previousFocus == null ? null : (FileSystemInfo)previousFocus.Tag;
+            refreshing = true;
+            files.BeginUpdate();
             try
             {
-                files.Items.Clear(); foreach (FileSystemInfo item in store.Items())
+                if (rescan)
                 {
-                    FileInfo file = item as FileInfo;
-                    ListViewItem row = new ListViewItem(new string[] { item.Name, file == null ? "文件夹" : item.Extension, file == null ? "—" : SizeLabel(file.Length), item.LastWriteTime.ToString("MM-dd HH:mm") });
-                    row.Tag = item.FullName; row.ToolTipText = item.FullName; files.Items.Add(row);
+                    entries = store.Items();
+                    if (readFailed && !Busy) SetStatus(store.PinNotice, !store.CanPin);
+                    readFailed = false;
                 }
-                if (!Busy) status.Text = files.Items.Count == 0 ? "口袋还是空的，把文件拖到奶蛙身上试试。" : "口袋里有 " + files.Items.Count + " 项。文件会一直保留，直到你自行移走。";
+                files.Items.Clear();
+                foreach (FileSystemInfo item in entries)
+                {
+                    if (item.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    ListViewItem row = CreateRow(item);
+                    files.Items.Add(row);
+                    FileSystemInfo previous;
+                    row.Selected = selected.TryGetValue(item.FullName, out previous) && PocketStore.SameItem(previous, item);
+                    if (PocketStore.SameItem(focused, item)) row.Focused = true;
+                }
             }
-            catch (Exception e) { status.Text = "无法读取文件口袋：" + e.Message; }
-        }
-        private static string SizeLabel(long bytes) { return bytes < 1024 ? bytes + " B" : bytes < 1024 * 1024 ? (bytes / 1024.0).ToString("0.#") + " KB" : (bytes / 1048576.0).ToString("0.#") + " MB"; }
-        internal async void StashFiles(string[] paths)
-        {
-            if (Busy) { status.Text = "正在暂存，请等这一批完成后再拖入。"; return; }
-            cancellation = new CancellationTokenSource(); add.Enabled = convert.Enabled = false;
-            try
+            catch (Exception e)
             {
-                copyTask = Task.Run(delegate { return store.Stash(paths, cancellation.Token, delegate(string message) { if (!IsDisposed && IsHandleCreated) try { BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) status.Text = message; }); } catch { } }); });
-                PocketReceipt receipt = await copyTask; if (IsDisposed) return;
-                RefreshFiles(); CompletionMessage = receipt.Message; status.Text = receipt.Message;
-                if (receipt.Errors.Count > 0) MessageBox.Show(this, String.Join(Environment.NewLine, receipt.Errors.ToArray()), "部分文件未暂存");
-                if (Finished != null) Finished(this, EventArgs.Empty);
+                files.Items.Clear();
+                entries = new FileSystemInfo[0];
+                readFailed = true;
+                if (!Busy) SetStatus("无法读取文件口袋：" + e.Message, true);
             }
-            catch (Exception e) { if (!IsDisposed) status.Text = "暂存未完成：" + e.Message; }
-            finally { copyTask = null; if (cancellation != null) cancellation.Dispose(); cancellation = null; if (!IsDisposed) add.Enabled = convert.Enabled = true; }
+            finally
+            {
+                files.EndUpdate();
+                refreshing = false;
+                bool isEmpty = entries.Length == 0;
+                bool showEmpty = !readFailed && files.Items.Count == 0;
+                emptyTitle.Text = isEmpty ? "口袋还是空的" : "没有匹配的项目";
+                emptyHelp.Text = isEmpty ? "拖入文件或文件夹，或从上方添加。" : "换个关键词，或清空搜索查看全部。";
+                files.Visible = !showEmpty;
+                empty.Visible = showEmpty;
+                description.Text = isEmpty && !readFailed ? "暂存会复制文件，原件留在原处。" : "双击项目可在资源管理器中定位。";
+                UpdateActions();
+            }
         }
-        private void RevealSelected() { if (files.SelectedItems.Count == 0) { status.Text = "先选择一个项目。"; return; } TryAction(delegate { PocketStore.Reveal((string)files.SelectedItems[0].Tag); }); }
-        private void ConvertSelected()
+
+        private ListViewItem CreateRow(FileSystemInfo item)
+        {
+            FileInfo file = item as FileInfo;
+            string type = file == null ? "文件夹" : item.Extension.TrimStart('.').ToUpperInvariant();
+            bool pinned = store.IsPinned(item);
+            ListViewItem row = new ListViewItem(new string[]
+            {
+                item.Name, String.IsNullOrEmpty(type) ? "文件" : type,
+                file == null ? "—" : SizeLabel(file.Length), item.LastWriteTime.ToString("yyyy-MM-dd HH:mm"),
+                pinned ? "已置顶" : ""
+            });
+            row.Tag = item;
+            row.ToolTipText = item.FullName;
+            if (pinned)
+            {
+                row.UseItemStyleForSubItems = false;
+                row.SubItems[4].ForeColor = Ui.Accent;
+            }
+            return row;
+        }
+
+        private static string SizeLabel(long bytes)
+        {
+            if (bytes < 1024) return bytes + " B";
+            if (bytes < 1024 * 1024) return (bytes / 1024.0).ToString("0.#") + " KB";
+            if (bytes < 1024L * 1024 * 1024) return (bytes / 1048576.0).ToString("0.#") + " MB";
+            return (bytes / 1073741824.0).ToString("0.#") + " GB";
+        }
+
+        private List<string> ConvertibleSelection()
         {
             List<string> selected = new List<string>();
-            foreach (ListViewItem row in files.SelectedItems) if (File.Exists((string)row.Tag) && Conversion.Targets((string)row.Tag).Count > 0) selected.Add((string)row.Tag);
-            if (selected.Count == 0) { status.Text = "请选择支持转换的文件；文件夹请先打开后选择内部文件。"; return; }
-            conversion(selected.ToArray());
+            foreach (ListViewItem row in files.SelectedItems)
+            {
+                FileInfo file = row.Tag as FileInfo;
+                if (file != null && Conversion.Targets(file.FullName).Count > 0) selected.Add(file.FullName);
+            }
+            return selected;
         }
-        private void TryAction(Action action) { try { action(); } catch (Exception e) { status.Text = e.Message; } }
-        internal void CancelAndWait() { if (cancellation != null) cancellation.Cancel(); if (copyTask != null) try { copyTask.Wait(5000); } catch { } }
+
+        private void UpdateActions()
+        {
+            int selected = files.SelectedItems.Count;
+            int convertible = ConvertibleSelection().Count;
+            int visible = files.Items.Count;
+            if (selected > 0)
+                count.Text = "已选 " + selected + " 项" + (convertible < selected ? " · 可转换 " + convertible + " 项" : "");
+            else if (visible == entries.Length)
+                count.Text = visible == 0 ? "" : visible + " 项";
+            else
+                count.Text = visible + " / " + entries.Length + " 项";
+            clearSearch.Enabled = search.TextLength != 0;
+            add.Enabled = !Busy;
+            locate.Enabled = selected > 0;
+            convert.Enabled = !Busy && convertible > 0;
+            pin.Enabled = !Busy && selected == 1 && store.CanPin;
+            bool isPinned = selected == 1 && store.IsPinned((FileSystemInfo)files.SelectedItems[0].Tag);
+            pin.Text = isPinned ? "取消置顶" : "置顶";
+            cancel.Visible = Busy;
+            cancel.Enabled = Busy && !cancellation.IsCancellationRequested;
+            details.Visible = !Busy && failures != null && failures.Count != 0;
+        }
+
+        private void TogglePin()
+        {
+            if (Busy || files.SelectedItems.Count != 1 || !store.CanPin) return;
+            FileSystemInfo item = (FileSystemInfo)files.SelectedItems[0].Tag;
+            bool pinned = !store.IsPinned(item);
+            string error;
+            bool saved = store.SetPinned(item, pinned, out error);
+            RefreshFiles();
+            if (!saved) SetStatus(error, true);
+            else if (!readFailed) SetStatus(pinned ? "已置顶「" + item.Name + "」。" : "已取消置顶「" + item.Name + "」。", false);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.F))
+            {
+                search.Focus();
+                search.SelectAll();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        internal async void StashFiles(string[] paths)
+        {
+            if (Busy || paths == null || paths.Length == 0) return;
+            CancellationTokenSource job = new CancellationTokenSource();
+            cancellation = job;
+            failures = null;
+            SetStatus("正在暂存 " + paths.Length + " 项…", false);
+            try
+            {
+                Stopwatch feedback = Stopwatch.StartNew();
+                copyTask = Task.Run(delegate
+                {
+                    return store.Stash(paths, job.Token, delegate(string message)
+                    {
+                        if (feedback.ElapsedMilliseconds < 120 || IsDisposed || !IsHandleCreated) return;
+                        feedback.Restart();
+                        try
+                        {
+                            BeginInvoke((MethodInvoker)delegate
+                            {
+                                if (!IsDisposed && cancellation == job && !job.IsCancellationRequested) SetStatus(message, false);
+                            });
+                        }
+                        catch (InvalidOperationException) { }
+                    });
+                });
+                UpdateActions();
+                PocketReceipt receipt = await copyTask;
+                if (IsDisposed) return;
+                failures = receipt.Errors;
+                CompletionMessage = receipt.Message;
+                SetStatus(receipt.Message, failures.Count > 0);
+                if (Finished != null) Finished(this, EventArgs.Empty);
+            }
+            catch (Exception e)
+            {
+                if (!IsDisposed) SetStatus("暂存未完成：" + e.Message, true);
+            }
+            finally
+            {
+                copyTask = null;
+                cancellation = null;
+                job.Dispose();
+                if (!IsDisposed) RefreshFiles();
+            }
+        }
+
+        private void SetStatus(string message, bool error)
+        {
+            status.Text = message;
+            status.ForeColor = error ? Ui.Error : Ui.Muted;
+            tips.SetToolTip(status, message);
+        }
+
+        private void RevealSelected()
+        {
+            if (files.SelectedItems.Count == 0) return;
+            string path = ((FileSystemInfo)files.SelectedItems[0].Tag).FullName;
+            if (!File.Exists(path) && !Directory.Exists(path))
+            {
+                RefreshFiles();
+                SetStatus("这个项目已移走，文件口袋已刷新。", true);
+                return;
+            }
+            TryAction(delegate { PocketStore.Reveal(path); });
+        }
+
+        private void ConvertSelected()
+        {
+            List<string> selected = ConvertibleSelection();
+            int missing = selected.RemoveAll(delegate(string path) { return !File.Exists(path); });
+            if (missing > 0)
+            {
+                RefreshFiles();
+                SetStatus(missing + " 项已被移走，未加入转换。", true);
+            }
+            if (selected.Count > 0) conversion(selected.ToArray());
+        }
+
+        private void TryAction(Action action)
+        {
+            try { action(); }
+            catch (Exception e) { SetStatus(e.Message, true); }
+        }
+
+        internal void CancelAndWait()
+        {
+            if (cancellation != null) cancellation.Cancel();
+            if (copyTask != null) try { copyTask.Wait(5000); } catch (AggregateException) { }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) tips.Dispose();
+            base.Dispose(disposing);
+        }
     }
 }

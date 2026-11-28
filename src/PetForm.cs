@@ -27,6 +27,11 @@ namespace NaiwaCompanion
         private bool dropHover;
         private readonly string pocketRoot;
         private SpeechSettingsForm speechPanel;
+        private ThemeForm themePanel;
+        private readonly FocusSession focus = new FocusSession(FocusSession.GetTickCount64);
+        private FocusForm focusPanel;
+        private IntPtr sessionNotifications;
+        private bool sessionLocked, sessionDisconnected, powerSuspended;
         private ActionSound audio, reactionAudio;
         private bool reactionSoundStarted;
         private Icon petIcon;
@@ -51,6 +56,8 @@ namespace NaiwaCompanion
                 Speech = new SpeechController(Todos, Path.Combine(Preferences.DirectoryPath, "speech.json"));
                 Speech.OpenTasks += delegate { ShowTodos(true); };
                 Todos.Changed += delegate { Speech.TaskChanged(Todos.LastKind, Todos.LastText, SpeakerBounds(), prefs.AlwaysOnTop); };
+                focus.Changed += delegate { Speech.SetFocusQuiet(focus.Quiet, Now); };
+                focus.Completed += FocusCompleted;
             }
             Animation.Head.ReactionDuration = theme.ReactionDuration;
             Text = Desktop.WindowName; FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false;
@@ -86,6 +93,21 @@ namespace NaiwaCompanion
         {
             get { CreateParams p = base.CreateParams; p.ExStyle |= 0x00080000 | 0x00000080 | 0x08000000; p.ClassStyle |= 8; return p; }
         }
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (prefs != null && !prefs.Ephemeral && Desktop.WTSRegisterSessionNotification(Handle, 0))
+                sessionNotifications = Handle;
+        }
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (sessionNotifications != IntPtr.Zero)
+            {
+                Desktop.WTSUnRegisterSessionNotification(sessionNotifications);
+                sessionNotifications = IntPtr.Zero;
+            }
+            base.OnHandleDestroyed(e);
+        }
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == Desktop.WakeMessage) { Home(); if (!hidden) { Show(); Render(true); } Save(); return; }
@@ -93,6 +115,10 @@ namespace NaiwaCompanion
             if (m.Msg == Desktop.SnippetsMessage) { ShowSnippets(false); return; }
             if (m.Msg == Desktop.ConvertMessage) { ShowConverter(); return; }
             if (m.Msg == Desktop.PocketMessage) { ShowPocket(); return; }
+            if (m.Msg == Desktop.ThemesMessage) { ShowThemes(); return; }
+            if (m.Msg == Desktop.FocusMessage) { ShowFocus(); return; }
+            if (m.Msg == Desktop.SessionChangeMessage) UpdateSessionState(m.WParam.ToInt32());
+            if (m.Msg == Desktop.PowerMessage) UpdatePowerState(m.WParam.ToInt32());
             if (m.Msg == Desktop.SayMessage) { if (Speech != null) Speech.ManualLine(SpeakerBounds(), prefs.AlwaysOnTop); return; }
             if (m.Msg == Desktop.StatusMessage) { m.Result = (IntPtr)((hidden ? 1 : 0) | (Animation.Crawling ? 2 : 0) | (Animation.Laughing ? 4 : 0) | (Animation.Head.Held ? 8 : 0) | (Animation.Head.Active ? 16 : 0) | (prefs.Sound ? 32 : 0) | (HasReactionSound ? 64 : 0) | (TodoPanel != null && TodoPanel.Visible ? 128 : 0)); return; }
             if (m.Msg == 0x21) { m.Result = (IntPtr)3; return; }
@@ -124,6 +150,31 @@ namespace NaiwaCompanion
         }
         private double Now { get { return clock.Elapsed.TotalSeconds; } }
 
+        private void UpdateSessionState(int reason)
+        {
+            if (reason == Desktop.SessionLock) sessionLocked = true;
+            else if (reason == Desktop.SessionConsoleDisconnect || reason == Desktop.SessionRemoteDisconnect) sessionDisconnected = true;
+            else if (reason != Desktop.SessionUnlock && reason != Desktop.SessionConsoleConnect && reason != Desktop.SessionRemoteConnect) return;
+            focus.Refresh();
+            if (reason == Desktop.SessionUnlock) sessionLocked = false;
+            if (reason == Desktop.SessionConsoleConnect || reason == Desktop.SessionRemoteConnect) sessionDisconnected = false;
+        }
+        private void UpdatePowerState(int reason)
+        {
+            if (reason != Desktop.PowerSuspend && reason != Desktop.PowerResume && reason != Desktop.PowerResumeAutomatic) return;
+            powerSuspended = true;
+            focus.Refresh();
+            powerSuspended = reason == Desktop.PowerSuspend;
+        }
+        private void FocusCompleted(bool recentlyDue)
+        {
+            if (!recentlyDue || sessionNotifications == IntPtr.Zero || sessionLocked || sessionDisconnected || powerSuspended || hidden || fullscreenCandidate ||
+                (focusPanel != null && focusPanel.Visible && focusPanel.WindowState != FormWindowState.Minimized)) return;
+            IntPtr foreground = Desktop.GetForegroundWindow();
+            if (foreground == IntPtr.Zero || Desktop.IsFullscreen(foreground, Handle, Screen.FromHandle(foreground).Bounds)) return;
+            Speech.UtilityMessage(focus.CompletionText + "。", SpeakerBounds(), prefs.AlwaysOnTop);
+        }
+
         private void Tick()
         {
             double now = Now;
@@ -134,6 +185,7 @@ namespace NaiwaCompanion
                 if (detected != fullscreenCandidate) { fullscreenCandidate = detected; fullscreenSince = now; }
                 if (hidden != detected && now - fullscreenSince >= (detected ? .18 : .26)) SetHidden(detected);
             }
+            focus.Refresh();
             if (hidden) return;
             Point p = PointToClient(Cursor.Position);
             bool hovered = Hit(p) || menuOpen || pointer.Held;
@@ -168,7 +220,7 @@ namespace NaiwaCompanion
             if (Speech != null)
             {
                 Speech.CheckSnooze(now);
-                bool editing = (TodoPanel != null && TodoPanel.ContainsFocus) || (SnippetPanel != null && SnippetPanel.ContainsFocus) || (ConversionPanel != null && ConversionPanel.ContainsFocus) || (PocketPanel != null && PocketPanel.ContainsFocus) || (DropPanel != null && DropPanel.Visible) || (speechPanel != null && speechPanel.ContainsFocus);
+                bool editing = (TodoPanel != null && TodoPanel.ContainsFocus) || (SnippetPanel != null && SnippetPanel.ContainsFocus) || (ConversionPanel != null && ConversionPanel.ContainsFocus) || (PocketPanel != null && PocketPanel.ContainsFocus) || (DropPanel != null && DropPanel.Visible) || (speechPanel != null && speechPanel.ContainsFocus) || (themePanel != null && themePanel.ContainsFocus) || (focusPanel != null && focusPanel.ContainsFocus);
                 Speech.Tick(now, pointer.Held || menuOpen || Animation.Head.Active || Animation.Laughing || Animation.Dragging || Animation.DropAt >= 0 || Animation.PokeAt >= 0, editing, SpeakerBounds(), prefs.AlwaysOnTop);
             }
             // When the gaze settles, reduce idle wakeups. Playback still uses its own clock.
@@ -191,6 +243,8 @@ namespace NaiwaCompanion
             if (PocketPanel != null) PocketPanel.SuspendForFullscreen(value);
             if (DropPanel != null) DropPanel.SuspendForFullscreen(value);
             if (speechPanel != null) speechPanel.SuspendForFullscreen(value);
+            if (themePanel != null) themePanel.SuspendForFullscreen(value);
+            if (focusPanel != null) focusPanel.SuspendForFullscreen(value);
             if (Speech != null) Speech.HideForFullscreen(value, Now);
             if (value) { Hide(); timer.Interval = 150; }
             else { Show(); timer.Interval = 16; Render(true); }
@@ -234,96 +288,116 @@ namespace NaiwaCompanion
         { repeatAt = -1; StopAudio(); Animation.DemoHeadPress(Now); if (Speech != null) Speech.Interaction("head", Now); timer.Interval = 16; Render(true); }
         private void ToggleCrawl()
         { prefs.CrawlEnabled = !prefs.CrawlEnabled; StopLaugh(); Animation.Crawling = prefs.CrawlEnabled; Crawl.Reset(Location); Save(); }
-        private ToolStripMenuItem Item(string label, EventHandler action, bool selected)
-        { ToolStripMenuItem result = new ToolStripMenuItem(label, null, action); result.Checked = selected; menu.Items.Add(result); return result; }
+        private static ToolStripMenuItem Item(ToolStripItemCollection items, string label, EventHandler action = null, bool selected = false)
+        {
+            var item = new ToolStripMenuItem(label, null, action) { Checked = selected };
+            items.Add(item);
+            return item;
+        }
+
         private void BuildMenu()
         {
             while (menu.Items.Count > 0) menu.Items[0].Dispose();
-            Item("奶蛙陪伴 1.7.1 · " + theme.Name, null, false).Enabled = false;
-            Item("小待办 · " + Todos.PendingCount + " 件待完成", delegate { ShowTodos(true); }, false);
-            Item("文字收藏…", delegate { ShowSnippets(false); }, false);
-            Item("收藏剪贴板文字…", delegate { ShowSnippets(true); }, false);
-            Item("文件转换…", delegate { ShowConverter(); }, false);
-            Item("文件口袋 · 查看暂存文件…", delegate { ShowPocket(); }, false);
-            Item("允许拖文件到奶蛙", delegate { SetFileDropEnabled(!prefs.AllowFileDrop); }, prefs.AllowFileDrop);
+            ToolStripItemCollection items = menu.Items;
+            string todos = Todos.PendingCount == 0 ? "小待办…" : "小待办 · " + Todos.PendingCount + " 件待完成";
+            Item(items, todos, delegate { ShowTodos(true); });
+            Item(items, focus.Active ? "专注计时 · " + (focus.IsBreak ? "休息" : "专注") + (focus.State == FocusState.Paused ? "已暂停" : "中") : "专注计时…", delegate { ShowFocus(); });
+            Item(items, "文件转换…", delegate { ShowConverter(); });
+            Item(items, "文件口袋…", delegate { ShowPocket(); });
+            Item(items, "文字收藏…", delegate { ShowSnippets(false); });
+            Item(items, "收藏剪贴板文字…", delegate { ShowSnippets(true); });
+            items.Add(new ToolStripSeparator());
+            Item(items, "主题…", delegate { ShowThemes(); });
+            BuildActionsMenu(Item(items, "动作").DropDownItems);
             if (Speech != null)
             {
-                ToolStripMenuItem speech = Item("奶蛙说话", null, false);
-                speech.DropDownItems.Add("汇报待办", null, delegate { Speech.Report(SpeakerBounds(), prefs.AlwaysOnTop); });
-                speech.DropDownItems.Add("说一句", null, delegate { Speech.ManualLine(SpeakerBounds(), prefs.AlwaysOnTop); });
-                speech.DropDownItems.Add("说话设置…", null, delegate { ShowSpeechSettings(); });
-                speech.DropDownItems.Add("安静1小时", null, delegate { if (!Speech.MuteHour()) MessageBox.Show(Speech.Settings.Error, "设置未保存"); });
+                ToolStripItemCollection speech = Item(items, "奶蛙说话").DropDownItems;
+                Item(speech, "说一句", delegate { Speech.ManualLine(SpeakerBounds(), prefs.AlwaysOnTop); });
+                Item(speech, "汇报待办", delegate { Speech.Report(SpeakerBounds(), prefs.AlwaysOnTop); });
+                Item(speech, "安静 1 小时", delegate { if (!Speech.MuteHour()) MessageBox.Show(Speech.Settings.Error, "设置未保存"); });
+                Item(speech, "说话设置…", delegate { ShowSpeechSettings(); });
             }
-            BuildThemesMenu();
-            menu.Items.Add(new ToolStripSeparator());
-            Item("按头回弹（演示）", delegate { DemoHeadPress(); }, false);
-            Item(theme.ActionName + "（双击）", delegate { Laugh(); }, false);
+            Item(items, "允许拖文件到奶蛙", delegate { SetFileDropEnabled(!prefs.AllowFileDrop); }, prefs.AllowFileDrop);
+            BuildDisplayMenu(Item(items, "显示与交互").DropDownItems);
+            Item(items, "回到屏幕右下角", delegate { Home(); Render(true); Save(); });
+            items.Add(new ToolStripSeparator());
+            ToolStripItemCollection help = Item(items, "帮助").DropDownItems;
+            Item(help, "使用说明", delegate { OpenGuide(); });
+            Item(help, "项目与素材来源", delegate { Process.Start("https://github.com/iloveqjh/naiwa-companion"); });
+            Item(items, "退出奶蛙", delegate { Close(); });
+        }
+
+        private void BuildActionsMenu(ToolStripItemCollection items)
+        {
+            if (theme.CanCrawl)
+                Item(items, prefs.CrawlEnabled ? "暂停爬行（单击）" : "开始爬行（单击）", delegate { ToggleCrawl(); }, prefs.CrawlEnabled);
+            Item(items, theme.ActionName + "（双击）", delegate { Laugh(); });
+            Item(items, "按头回弹（演示）", delegate { DemoHeadPress(); });
             if (theme.Recorded)
             {
-                ToolStripMenuItem actions = Item("选择动作", null, false);
+                ToolStripItemCollection actions = Item(items, "选择动作").DropDownItems;
                 foreach (RecordedAction action in theme.Manifest.actions)
                 {
                     string id = action.id;
-                    ToolStripMenuItem item = new ToolStripMenuItem(action.name, null, delegate { PlayAction(id); });
-                    item.Checked = id == theme.SelectedAction.id; actions.DropDownItems.Add(item);
+                    Item(actions, action.name, delegate { PlayAction(id); }, id == theme.SelectedAction.id);
                 }
             }
-            if (theme.CanCrawl) Item(prefs.CrawlEnabled ? "暂停爬行（单击）" : "开始爬行（单击）", delegate { ToggleCrawl(); }, prefs.CrawlEnabled);
-            else Item("循环当前动作", delegate { prefs.RepeatAction = !prefs.RepeatAction; if (!prefs.RepeatAction) repeatAt = -1; else if (!Animation.Laughing) repeatAt = Now + .2; Save(); }, prefs.RepeatAction);
-            Item(theme.Recorded ? "停止动作 / 恢复待机" : "停止大笑 / 站起来", delegate { if (theme.CanCrawl) { prefs.CrawlEnabled = false; Animation.Crawling = false; Save(); } if (Animation.Resting) Animation.Stand(Now); else StopLaugh(); Render(true); }, false);
-            Item("身外跟随，身上回正", delegate { prefs.FollowPointer = !prefs.FollowPointer; Save(); }, prefs.FollowPointer);
-            ToolStripMenuItem sound = Item("动作声音", delegate { prefs.Sound = !prefs.Sound; if (!prefs.Sound) StopAudio(); Save(); }, prefs.Sound);
+            if (!theme.CanCrawl) Item(items, "循环当前动作", delegate { prefs.RepeatAction = !prefs.RepeatAction; if (!prefs.RepeatAction) repeatAt = -1; else if (!Animation.Laughing) repeatAt = Now + .2; Save(); }, prefs.RepeatAction);
+            Item(items, "恢复待机", delegate
+            {
+                if (theme.CanCrawl) { prefs.CrawlEnabled = false; Animation.Crawling = false; Save(); }
+                if (Animation.Resting) Animation.Stand(Now); else StopLaugh();
+                Render(true);
+            });
+            items.Add(new ToolStripSeparator());
+            ToolStripMenuItem sound = Item(items, "动作声音", delegate { prefs.Sound = !prefs.Sound; if (!prefs.Sound) StopAudio(); Save(); }, prefs.Sound);
             sound.Enabled = (audio != null && audio.Available) || (reactionAudio != null && reactionAudio.Available);
-            menu.Items.Add(new ToolStripSeparator());
-            ToolStripMenuItem sizes = Item("大小", null, false);
+        }
+
+        private void BuildDisplayMenu(ToolStripItemCollection items)
+        {
+            ToolStripItemCollection sizes = Item(items, "大小").DropDownItems;
             int[] values = { 65, 85, 110, 135 };
             foreach (int value in values)
             {
-                int size = value; ToolStripMenuItem choice = new ToolStripMenuItem(value + "%", null, delegate { SetSize(size); }); choice.Checked = prefs.Size == value; sizes.DropDownItems.Add(choice);
+                int size = value;
+                Item(sizes, value + "%", delegate { SetSize(size); }, prefs.Size == value);
             }
-            Item("总在最上面", delegate { prefs.AlwaysOnTop = !prefs.AlwaysOnTop; TopMost = prefs.AlwaysOnTop; if (TodoPanel != null) TodoPanel.TopMost = prefs.AlwaysOnTop; if (SnippetPanel != null) SnippetPanel.TopMost = prefs.AlwaysOnTop; if (ConversionPanel != null) ConversionPanel.TopMost = prefs.AlwaysOnTop; if (PocketPanel != null) PocketPanel.TopMost = prefs.AlwaysOnTop; if (DropPanel != null) DropPanel.TopMost = prefs.AlwaysOnTop; if (speechPanel != null) speechPanel.TopMost = prefs.AlwaysOnTop; Save(); }, prefs.AlwaysOnTop);
-            Item("全屏时自动隐藏", delegate { prefs.HideFullscreen = !prefs.HideFullscreen; if (!prefs.HideFullscreen) SetHidden(false); Save(); }, prefs.HideFullscreen);
-            Item("回到屏幕右下角", delegate { Home(); Render(true); Save(); }, false);
-            menu.Items.Add(new ToolStripSeparator());
-            Item("下载原版素材…", delegate
+            Item(items, "眼神跟随鼠标", delegate { prefs.FollowPointer = !prefs.FollowPointer; Save(); }, prefs.FollowPointer);
+            Item(items, "总在最上面", delegate
             {
-                using (AssetSetupForm setup = new AssetSetupForm()) if (setup.ShowDialog() == DialogResult.OK) SwitchTheme(setup.SelectedFolder);
-            }, false);
-            Item("导入原版素材…", delegate { ImportTheme(); }, false);
-            Item("使用说明", delegate { OpenGuide(); }, false);
-            Item("项目与素材来源", delegate { Process.Start("https://github.com/iloveqjh/naiwa-companion"); }, false);
-            menu.Items.Add(new ToolStripSeparator()); Item("退出奶蛙", delegate { Close(); }, false);
+                prefs.AlwaysOnTop = !prefs.AlwaysOnTop;
+                TopMost = prefs.AlwaysOnTop;
+                Form[] windows = { TodoPanel, SnippetPanel, ConversionPanel, PocketPanel, DropPanel, speechPanel, themePanel, focusPanel };
+                foreach (Form window in windows) if (window != null && !window.IsDisposed) window.TopMost = TopMost;
+                Save();
+            }, prefs.AlwaysOnTop);
+            Item(items, "全屏时自动隐藏", delegate { prefs.HideFullscreen = !prefs.HideFullscreen; if (!prefs.HideFullscreen) SetHidden(false); Save(); }, prefs.HideFullscreen);
         }
-        private void BuildThemesMenu()
+
+        internal void ShowThemes()
         {
-            ToolStripMenuItem themes = Item("切换主题", null, false);
-            ToolStripMenuItem classic = new ToolStripMenuItem("经典奶蛙", null, delegate { SwitchTheme(prefs.Assets); });
-            classic.Checked = !theme.Recorded; themes.DropDownItems.Add(classic);
-            System.Collections.Generic.HashSet<string> visited = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string[] roots = { Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "themes"), Path.Combine(Preferences.DirectoryPath, "themes") };
-            foreach (string root in roots)
+            if (themePanel == null || themePanel.IsDisposed)
             {
-                if (!Directory.Exists(root)) continue;
-                foreach (string folder in Directory.GetDirectories(root))
-                {
-                    if (!File.Exists(Path.Combine(folder, "theme.nct")) || !visited.Add(Path.GetFullPath(folder))) continue;
-                    try
-                    {
-                        string path = folder;
-                        ToolStripMenuItem entry = new ToolStripMenuItem(ThemeManifest.DisplayName(folder), null, delegate { SwitchTheme(path); });
-                        entry.Checked = String.Equals(Path.GetFullPath(folder), Path.GetFullPath(theme.Folder ?? "."), StringComparison.OrdinalIgnoreCase); themes.DropDownItems.Add(entry);
-                    }
-                    catch (Exception e) { Preferences.Log(e); }
-                }
+                var library = new ThemeLibrary(AppDomain.CurrentDomain.BaseDirectory, Path.Combine(Preferences.DirectoryPath, "themes"));
+                themePanel = new ThemeForm(library, () => theme.Folder, () => prefs.Assets, SwitchTheme);
+                if (hidden) themePanel.SuspendForFullscreen(true);
             }
-            if (themes.DropDownItems.Count == 1) { ToolStripMenuItem hint = new ToolStripMenuItem("将动作包放入 themes 文件夹"); hint.Enabled = false; themes.DropDownItems.Add(hint); }
+            themePanel.Reveal(prefs.AlwaysOnTop);
         }
+
         internal void ShowTodos(bool activate)
         {
             if (TodoPanel == null || TodoPanel.IsDisposed)
                 TodoPanel = new TodoForm(Todos, prefs.AlwaysOnTop);
             TodoPanel.OpenNear(Bounds, activate && !hidden);
             if (hidden) TodoPanel.SetSuspended(true);
+        }
+        internal void ShowFocus()
+        {
+            if (hidden) return;
+            if (focusPanel == null || focusPanel.IsDisposed) focusPanel = new FocusForm(focus, Todos);
+            focusPanel.Reveal(prefs.AlwaysOnTop);
         }
         internal void ShowSnippets(bool clipboard)
         {
@@ -362,7 +436,7 @@ namespace NaiwaCompanion
         {
             if (PocketPanel == null || PocketPanel.IsDisposed)
             {
-                PocketPanel = new PocketForm(new PocketStore(pocketRoot), ConvertFiles);
+                PocketPanel = new PocketForm(new PocketStore(pocketRoot, prefs.Ephemeral ? null : Preferences.DirectoryPath), ConvertFiles);
                 PocketPanel.Finished += delegate { if (Speech != null) Speech.UtilityMessage(PocketPanel.CompletionMessage, SpeakerBounds(), prefs.AlwaysOnTop); };
             }
             PocketPanel.RefreshFiles(); PocketPanel.Reveal(prefs.AlwaysOnTop); if (hidden) PocketPanel.SuspendForFullscreen(true);
@@ -377,28 +451,27 @@ namespace NaiwaCompanion
             int pad = Painter.Padding(theme, prefs.Size); Rectangle body = theme.BodyBounds;
             return new Rectangle(Left + pad + body.Left * prefs.Size / 100, Top + pad + body.Top * prefs.Size / 100, Math.Max(1, body.Width * prefs.Size / 100), Math.Max(1, body.Height * prefs.Size / 100));
         }
-        private void ImportTheme()
-        {
-            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
-            {
-                dialog.Description = "选择包含 素材.nwp 或 theme.nct 的素材文件夹";
-                if (dialog.ShowDialog() != DialogResult.OK) return;
-                SwitchTheme(dialog.SelectedPath);
-            }
-        }
         private void SwitchTheme(string folder)
         {
-            try
+            Theme replacement = new Theme(folder);
+            if (!replacement.Original)
             {
-                    Theme replacement = new Theme(folder);
-                    if (!replacement.Original) { replacement.Dispose(); throw new InvalidDataException("这个文件夹中没有素材.nwp 或 theme.nct。"); }
-                    StopLaugh(); Theme previous = theme; theme = replacement; previous.Dispose();
-                    if (theme.Recorded) prefs.ThemeFolder = folder; else { prefs.Assets = folder; prefs.ThemeFolder = ""; }
-                    Animation.Crawling = false; Animation.FacingLeft = false; RefreshIcon();
-                    Animation.Head.ReactionDuration = theme.ReactionDuration;
-                    LoadAudio(); SetSize(prefs.Size); if (theme.Recorded && prefs.RepeatAction && !theme.CanCrawl) repeatAt = Now + .6; Save();
+                replacement.Dispose();
+                throw new InvalidDataException("找不到可用的主题素材。");
             }
-            catch (Exception e) { MessageBox.Show("素材导入失败：" + e.Message, "奶蛙陪伴"); }
+            StopLaugh();
+            Theme previous = theme;
+            theme = replacement;
+            previous.Dispose();
+            if (theme.Recorded) prefs.ThemeFolder = folder;
+            else { prefs.Assets = folder; prefs.ThemeFolder = ""; }
+            Animation.Crawling = false;
+            Animation.FacingLeft = false;
+            Animation.Head.ReactionDuration = theme.ReactionDuration;
+            RefreshIcon();
+            LoadAudio();
+            SetSize(prefs.Size);
+            if (theme.Recorded && prefs.RepeatAction && !theme.CanCrawl) repeatAt = Now + .6;
         }
         private void OpenGuide()
         {
@@ -499,10 +572,10 @@ namespace NaiwaCompanion
             Icon = petIcon; tray.Icon = petIcon; if (previous != null) previous.Dispose();
         }
         protected override void OnFormClosing(FormClosingEventArgs e)
-        { timer.Stop(); if (ConversionPanel != null) ConversionPanel.CancelAndWait(); if (PocketPanel != null) PocketPanel.CancelAndWait(); if (TodoPanel != null && !TodoPanel.IsDisposed) TodoPanel.Shutdown(); if (SnippetPanel != null) SnippetPanel.ShutdownPanel(); if (ConversionPanel != null) ConversionPanel.ShutdownPanel(); if (PocketPanel != null) PocketPanel.ShutdownPanel(); if (DropPanel != null) DropPanel.ShutdownPanel(); if (speechPanel != null) speechPanel.ShutdownPanel(); if (Speech != null) Speech.Dispose(); Save(); StopAudio(); base.OnFormClosing(e); }
+        { timer.Stop(); if (focusPanel != null) focusPanel.ShutdownPanel(); if (ConversionPanel != null) ConversionPanel.CancelAndWait(); if (PocketPanel != null) PocketPanel.CancelAndWait(); if (TodoPanel != null && !TodoPanel.IsDisposed) TodoPanel.Shutdown(); if (SnippetPanel != null) SnippetPanel.ShutdownPanel(); if (ConversionPanel != null) ConversionPanel.ShutdownPanel(); if (PocketPanel != null) PocketPanel.ShutdownPanel(); if (DropPanel != null) DropPanel.ShutdownPanel(); if (speechPanel != null) speechPanel.ShutdownPanel(); if (Speech != null) Speech.Dispose(); Save(); StopAudio(); base.OnFormClosing(e); }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { if (PocketPanel != null) { PocketPanel.CancelAndWait(); PocketPanel.Dispose(); } if (DropPanel != null) DropPanel.Dispose(); if (SnippetPanel != null) SnippetPanel.Dispose(); if (ConversionPanel != null) ConversionPanel.Dispose(); if (speechPanel != null) speechPanel.Dispose(); if (Speech != null) Speech.Dispose(); if (TodoPanel != null) TodoPanel.Dispose(); timer.Dispose(); tray.Visible = false; tray.Dispose(); Font menuFont = menu.Font; menu.Dispose(); menuFont.Dispose(); if (audio != null) audio.Dispose(); if (reactionAudio != null) reactionAudio.Dispose(); if (petIcon != null) petIcon.Dispose(); theme.Dispose(); }
+            if (disposing) { if (focusPanel != null && !focusPanel.IsDisposed) focusPanel.Dispose(); if (themePanel != null) themePanel.Dispose(); if (PocketPanel != null) { PocketPanel.CancelAndWait(); PocketPanel.Dispose(); } if (DropPanel != null) DropPanel.Dispose(); if (SnippetPanel != null) SnippetPanel.Dispose(); if (ConversionPanel != null) ConversionPanel.Dispose(); if (speechPanel != null) speechPanel.Dispose(); if (Speech != null) Speech.Dispose(); if (TodoPanel != null) TodoPanel.Dispose(); timer.Dispose(); tray.Visible = false; tray.Dispose(); Font menuFont = menu.Font; menu.Dispose(); menuFont.Dispose(); if (audio != null) audio.Dispose(); if (reactionAudio != null) reactionAudio.Dispose(); if (petIcon != null) petIcon.Dispose(); theme.Dispose(); }
             base.Dispose(disposing);
         }
     }

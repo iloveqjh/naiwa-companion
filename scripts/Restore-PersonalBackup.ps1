@@ -11,7 +11,8 @@ param(
     [Parameter(Mandatory = $true)][string]$BackupRoot,
     [Parameter(Mandatory = $true)][string]$ProgramDirectory,
     [switch]$RestorePersonalData,
-    [string]$DataDirectory
+    [string]$DataDirectory,
+    [string]$SnapshotProfile
 )
 $ErrorActionPreference = 'Stop'
 $temporaryFiles = New-Object 'System.Collections.Generic.List[string]'
@@ -23,7 +24,11 @@ function Clear-BackupTemporaryFiles {
         if ([IO.File]::Exists($temporaryFile)) { [IO.File]::Delete($temporaryFile) }
     }
 }
-trap { Clear-BackupTemporaryFiles; throw }
+trap {
+    $failure = $_
+    Clear-BackupTemporaryFiles
+    throw $failure
+}
 
 function Get-BackupSHA256 {
     param([string]$LiteralFile)
@@ -41,11 +46,19 @@ function Get-BackupSHA256 {
 
 function Get-ContainedPath {
     param([string]$BaseDirectory, [string]$RelativeFile)
-    if ([IO.Path]::IsPathRooted($RelativeFile)) { throw '备份条目必须使用相对路径。' }
+    if ([IO.Path]::IsPathRooted($RelativeFile) -or $RelativeFile.Contains(':')) { throw '备份条目必须使用相对路径。' }
     $baseFull = [IO.Path]::GetFullPath($BaseDirectory).TrimEnd('\', '/')
     $fileFull = [IO.Path]::GetFullPath((Join-Path $baseFull $RelativeFile))
     if (-not $fileFull.StartsWith($baseFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw '备份条目超出了指定目录。'
+    }
+    $partPath = $baseFull
+    foreach ($part in $fileFull.Substring($baseFull.Length + 1).Split([IO.Path]::DirectorySeparatorChar)) {
+        $partPath = Join-Path $partPath $part
+        $item = Get-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw ('备份或恢复位置包含链接，请指定实际目录：' + $part)
+        }
     }
     return $fileFull
 }
@@ -88,9 +101,12 @@ if (-not (Test-Path -LiteralPath $backupFull -PathType Container)) { throw '找�
 if ($RestorePersonalData -and [string]::IsNullOrWhiteSpace($DataDirectory)) {
     throw '恢复个人信息时，请显式指定新电脑的 DataDirectory。'
 }
+if ($SnapshotProfile -and ($RestorePersonalData -or $DataDirectory)) {
+    throw '恢复电脑快照时，请使用快照记录的数据位置。'
+}
 
 # 只阻止正在使用目标安装目录的进程；不关闭其他安装位置的奶娃。
-$targetExe = Join-Path $programFull 'NaiwaCompanion.exe'
+$targetExe = Get-ContainedPath $programFull 'NaiwaCompanion.exe'
 foreach ($petProcess in @(Get-Process -Name NaiwaCompanion -ErrorAction SilentlyContinue)) {
     if ($petProcess.Path -and [string]::Equals($petProcess.Path, $targetExe, [StringComparison]::OrdinalIgnoreCase)) {
         throw '请先关闭目标目录中正在运行的奶娃，再进行恢复。'
@@ -136,6 +152,68 @@ if ($RestorePersonalData) {
     }
 }
 
+if ($SnapshotProfile) {
+    $profilePath = Get-ContainedPath $backupFull $SnapshotProfile
+    $profile = Get-Content -LiteralPath $profilePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($profile.schemaVersion -ne 1 -or $profile.programVersion -notmatch '^\d+\.\d+\.\d+$' -or
+        $profile.executableSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw '电脑快照的版本或校验值无效。'
+    }
+    if (-not (Test-Path -LiteralPath $targetExe -PathType Leaf) -or
+        (Get-BackupSHA256 $targetExe) -ne $profile.executableSha256) {
+        throw ('请先解压快照所用的发布包：' + $profile.programVersion)
+    }
+    $expectedAssets = @{}
+    foreach ($entry in $copyItems) { $expectedAssets[$entry.Destination] = $entry.Hash }
+    $verifiedAssets = @{}
+    foreach ($asset in @($profile.assets)) {
+        $destination = Get-ContainedPath $programFull $asset.path
+        if ($verifiedAssets.ContainsKey($destination) -or -not $expectedAssets.ContainsKey($destination) -or
+            $expectedAssets[$destination] -ne $asset.sha256) {
+            throw ('当前备份与电脑快照的素材不一致：' + $asset.path)
+        }
+        $verifiedAssets[$destination] = $true
+    }
+    if ($expectedAssets.Count -eq 0 -or $expectedAssets.Count -ne $verifiedAssets.Count) {
+        throw '电脑快照的素材清单不完整。'
+    }
+    if ($profile.storage.DataDirectory -ne 'data' -or $profile.storage.PocketDirectory -or
+        $profile.storage.ConversionDirectory) {
+        throw '此版本仅支持使用 data 相对目录及默认子目录的电脑快照。'
+    }
+    if (-not $profile.settings -or $profile.todos.Version -ne 1 -or $null -eq $profile.todos.Items -or
+        ($profile.todosBackup -and ($profile.todosBackup.Version -ne 1 -or $null -eq $profile.todosBackup.Items))) {
+        throw '电脑快照缺少有效的设置或待办数据。'
+    }
+    $dataFull = Get-ContainedPath $programFull $profile.storage.DataDirectory
+    $profile.settings.Assets = $programFull
+    $profile.settings.ThemeFolder = if ($profile.activeTheme) {
+        if ($profile.activeTheme -notmatch '^[a-z0-9-]+$') { throw '快照主题标识无效。' }
+        $themeFile = Get-ContainedPath $programFull ('themes/' + $profile.activeTheme + '/theme.nct')
+        if (-not $verifiedAssets.ContainsKey($themeFile)) { throw '电脑快照缺少当前主题。' }
+        Split-Path -Parent $themeFile
+    } else { '' }
+    $snapshotFiles = [ordered]@{
+        (Get-ContainedPath $programFull 'storage.local.json') = @{ DataDirectory = 'data' }
+        (Get-ContainedPath $dataFull 'settings.json') = $profile.settings
+        (Get-ContainedPath $dataFull 'todos.json') = $profile.todos
+    }
+    if ($profile.todosBackup) { $snapshotFiles[(Get-ContainedPath $dataFull 'todos.json.bak')] = $profile.todosBackup }
+    foreach ($destination in $snapshotFiles.Keys) {
+        $temporary = [IO.Path]::GetTempFileName()
+        $temporaryFiles.Add($temporary)
+        $json = ConvertTo-Json -InputObject $snapshotFiles[$destination] -Depth 12 -Compress
+        [IO.File]::WriteAllText($temporary, $json, [Text.UTF8Encoding]::new($false))
+        $copyItems.Add([pscustomobject]@{
+            Source = $temporary
+            Destination = $destination
+            Hash = Get-BackupSHA256 $temporary
+            Kind = 'machine-profile'
+        })
+    }
+}
+
+$receiptFile = Get-ContainedPath $programFull 'migration-restored.json'
 # 在复制任何文件前完成整批校验，避免使用损坏或不完整的备份。
 foreach ($item in $copyItems) {
     if ($item.Hash -notmatch '^[a-fA-F0-9]{64}$') { throw '备份中的校验值格式不正确。' }
@@ -162,6 +240,6 @@ foreach ($item in $copyItems) {
     $restored += [pscustomobject]@{ Path = $item.Destination; Kind = $item.Kind; SHA256 = $item.Hash }
 }
 $result = [pscustomobject]@{ RestoredAtUtc = [DateTime]::UtcNow.ToString('o'); Files = $restored }
-$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $programFull 'migration-restored.json') -Encoding UTF8
+$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receiptFile -Encoding UTF8
 Clear-BackupTemporaryFiles
 Write-Output $result

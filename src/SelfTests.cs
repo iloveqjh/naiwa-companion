@@ -25,6 +25,7 @@ namespace NaiwaCompanion
                 TodoTests.Run(output, Check);
                 UtilityTests.Run(output, Check);
                 PocketTests.Run(output, Check);
+                FocusTests.Run(output, Check);
                 TestCrawlMotion();
                 TestPalette();
                 TestHeadMotion();

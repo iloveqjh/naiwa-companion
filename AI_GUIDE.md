@@ -41,6 +41,8 @@
 | 说话气泡、提醒与文案 | `src/Speech.cs`、`examples/naiwa-speech-lines.json` |
 | 本机文字收藏与通用数据保护 | `src/Snippets.cs`、`src/LocalData.cs` |
 | 文件转换、工具路径与输出校验 | `src/Conversion.cs`、`src/OfficeConversion.cs`、`src/ConversionForm.cs` |
+| 文件转换预设 | `src/ConversionPresets.cs`、`src/ConversionForm.cs` |
+| 专注计时、待办联动、自动气泡暂停 | `src/FocusSession.cs`、`src/FocusForm.cs`、`src/Speech.cs` |
 | 文件拖入、文件口袋、本机存储目录 | `src/Pocket.cs`、`src/PetForm.cs`、`src/PocketTests.cs`、`docs/文件口袋.md` |
 | 素材下载、固定哈希和准备窗口 | `src/AssetDownloader.cs` |
 | 回归测试和预览图 | `src/SelfTests.cs` |
@@ -59,4 +61,4 @@
 
 ## 当前主题说明
 
-程序公开版为 1.7.1，包含小待办、文字气泡、收藏、转换和文件口袋。参考主题最终参数见 `docs/主题修订记录.md` 与 `examples/reference-theme-revision.json`；太极注视停留约 1.2 秒、反应总长约 1.57 秒。不要沿用历史多步骤动作说明。公开 ZIP 不含个人录屏包、用户数据与第三方转换工具；工具要求见 `docs/转换工具配置.md`。主题帧若已烘焙校色，调色参数应为 1，避免再次染色。
+1.8.0 增加主题窗口、转换预设、口袋搜索与置顶以及专注计时。参考主题最终参数见 `docs/主题修订记录.md` 与 `examples/reference-theme-revision.json`。太极注视停留约 1.2 秒，反应总长约 1.57 秒。公开 ZIP 的工具要求见 `docs/转换工具配置.md`，完整主题与个人状态见 `docs/个人迁移与主题恢复.md`。主题帧若已烘焙校色，调色参数应为 1，避免再次染色。
