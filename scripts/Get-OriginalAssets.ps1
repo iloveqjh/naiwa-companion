@@ -16,9 +16,13 @@ foreach ($asset in $assets) {
     }
     $temp = $file + '.' + [Guid]::NewGuid().ToString('N') + '.download'
     $url = 'https://raw.githubusercontent.com/yugh6/Naiwa/' + $revision + '/' + [Uri]::EscapeDataString($asset.Name)
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $temp
-    if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -ne $asset.SHA256) { throw ('文件校验失败，未替换已有素材：' + $asset.Name) }
-    Move-Item -LiteralPath $temp -Destination $file -Force
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $temp
+        if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -ne $asset.SHA256) { throw ('文件校验失败，未替换已有素材：' + $asset.Name) }
+        if ([IO.File]::Exists($file)) { [IO.File]::Replace($temp, $file, [NullString]::Value) }
+        else { [IO.File]::Move($temp, $file) }
+    }
+    finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
     Write-Output ('下载并校验完成：' + $asset.Name)
 }
 Write-Output ('素材已就绪：' + $target + '。现在可以双击 NaiwaCompanion.exe。')

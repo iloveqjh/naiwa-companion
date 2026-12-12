@@ -62,10 +62,14 @@ namespace NaiwaCompanion
         {
             object appObject = null, documentObject = null; bool owned = false;
             HashSet<int> before = Existing("WINWORD");
+            bool? prompt = null, links = null;
             try
             {
                 appObject = Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application", true)); Claim(appObject, before, "WINWORD", job); owned = true;
-                dynamic app = appObject; app.Visible = false; app.DisplayAlerts = 0; app.AutomationSecurity = 3; app.Options.SaveNormalPrompt = false; app.Options.UpdateLinksAtOpen = false;
+                dynamic app = appObject; app.Visible = false; app.DisplayAlerts = 0; app.AutomationSecurity = 3;
+                prompt = app.Options.SaveNormalPrompt;
+                links = app.Options.UpdateLinksAtOpen;
+                app.Options.SaveNormalPrompt = false; app.Options.UpdateLinksAtOpen = false;
                 if (Path.GetExtension(job.Input).Equals(".txt", StringComparison.OrdinalIgnoreCase)) File.WriteAllText(job.Input, ReadText(job.Input), new UTF8Encoding(true));
                 documentObject = app.Documents.Open(FileName:job.Input, ConfirmConversions:false, ReadOnly:true, AddToRecentFiles:false, PasswordDocument:Path.GetExtension(job.Input).Equals(".pdf", StringComparison.OrdinalIgnoreCase) ? "" : Guid.NewGuid().ToString("N").Substring(0, 15), OpenAndRepair:false, NoEncodingDialog:true, Visible:false);
                 dynamic document = documentObject; int originalText = ((string)document.Content.Text).Trim().Length;
@@ -96,7 +100,13 @@ namespace NaiwaCompanion
             finally
             {
                 if (documentObject != null) try { ((dynamic)documentObject).Close(0); } catch { }
-                if (owned && appObject != null) try { ((dynamic)appObject).Quit(0); } catch { }
+                if (owned && appObject != null)
+                {
+                    dynamic app = appObject;
+                    try { if (prompt.HasValue) app.Options.SaveNormalPrompt = prompt.Value; } catch { }
+                    try { if (links.HasValue) app.Options.UpdateLinksAtOpen = links.Value; } catch { }
+                    try { app.Quit(0); } catch { }
+                }
                 Release(documentObject); Release(appObject);
             }
         }
@@ -201,7 +211,7 @@ namespace NaiwaCompanion
             }
         }
         private static string SafeName(string value)
-        { foreach (char c in Path.GetInvalidFileNameChars()) value = value.Replace(c, '_'); return value.Length > 60 ? value.Substring(0, 60) : value; }
+        { foreach (char c in Path.GetInvalidFileNameChars()) value = value.Replace(c, '_'); return ShortText.Limit(value, 60); }
         private static void Presentation(ConversionJob job)
         {
             object appObject = null, deckObject = null; bool owned = false; HashSet<int> before = Existing("POWERPNT");

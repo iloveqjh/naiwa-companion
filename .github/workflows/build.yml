@@ -8,6 +8,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -18,10 +19,22 @@ jobs:
         run: |
           $p = Start-Process ./dist/NaiwaCompanion.exe -ArgumentList '--self-test test-output' -Wait -PassThru
           Get-Content ./test-output/results.txt
-          if ($p.ExitCode -ne 0) { throw 'Self tests failed' }
+          if ($p.ExitCode -ne 0 -or (Get-Content ./test-output/results.txt -Tail 1) -ne 'RESULT PASS') { throw 'Self tests failed' }
+      - name: Verify release metadata and package the build
+        shell: pwsh
+        run: |
+          $manifest = Get-Content ./release.json -Raw | ConvertFrom-Json
+          $name = "NaiwaCompanion-Windows-v$($manifest.version).zip"
+          $expected = "https://github.com/iloveqjh/naiwa-companion/releases/download/v$($manifest.version)/$name"
+          if ($manifest.downloadUrl -cne $expected -or (Get-Content ./SHA256SUMS.txt -Raw).Trim() -cne "$($manifest.sha256)  $name") {
+            throw 'Release metadata and checksum file disagree'
+          }
+          $package = ./scripts/Package.ps1 -Version $manifest.version
+          if ((Get-FileHash -LiteralPath $package.Package).Hash -ne $package.SHA256) { throw 'Invalid CI package' }
       - uses: actions/upload-artifact@v4
         with:
           name: NaiwaCompanion-Windows
           path: |
-            dist/
+            dist/release/*.zip
+            dist/release/SHA256SUMS.txt
             test-output/results.txt

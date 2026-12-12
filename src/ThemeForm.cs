@@ -162,7 +162,7 @@ namespace NaiwaCompanion
                     SameFolder(Path.GetDirectoryName(sourceFolder), library) :
                     SameFolder(sourceFolder, installation) && !HasPackage(sourceFolder, RecordedFile)))
             {
-                Validate(sourceFolder, recorded);
+                Validate(sourceFolder, recorded, cancellation);
                 return sourceFolder;
             }
 
@@ -178,7 +178,7 @@ namespace NaiwaCompanion
                     if (File.Exists(sound) && new FileInfo(sound).Length <= 20L * 1024 * 1024)
                         key += "-" + Copy(sound, Path.Combine(staging, ClassicAudio), 20L * 1024 * 1024, cancellation);
                 }
-                Validate(staging, recorded);
+                Validate(staging, recorded, cancellation);
                 cancellation.ThrowIfCancellationRequested();
                 string destination = Path.Combine(library, (recorded ? "theme-" : "classic-") + key);
                 // Both paths are on the same volume. Rename publishes only a complete, validated directory.
@@ -186,7 +186,7 @@ namespace NaiwaCompanion
                 catch (IOException)
                 {
                     if (!Directory.Exists(destination)) throw;
-                    Validate(destination, recorded);
+                    Validate(destination, recorded, cancellation);
                 }
                 return destination;
             }
@@ -201,10 +201,13 @@ namespace NaiwaCompanion
             }
         }
 
-        private static void Validate(string folder, bool recorded)
+        private static void Validate(string folder, bool recorded, CancellationToken cancellation)
         {
             using (Theme loaded = new Theme(folder))
+            {
                 if (!loaded.Original || loaded.Recorded != recorded) throw new InvalidDataException("无法识别这份素材。");
+                loaded.ValidateFrames(cancellation);
+            }
         }
 
         private static string Copy(string source, string output, long maximum, CancellationToken cancellation)
@@ -278,6 +281,7 @@ namespace NaiwaCompanion
             var header = Bar();
             header.Margin = new Padding(0, 0, 0, 18);
             Label title = Ui.Label("主题", Ui.Title);
+            Ui.Header(title, Symbol.Theme);
             title.Anchor = AnchorStyles.Left;
             header.Controls.Add(title, 0, 0);
             header.Controls.Add(import, 1, 0);
@@ -400,12 +404,8 @@ namespace NaiwaCompanion
                 card.Dock = DockStyle.Fill;
                 card.Margin = new Padding(0, 0, Scaled(12), Scaled(12));
                 card.Padding = new Padding(Scaled(12));
-                card.MinimumSize = new Size(0, Scaled(140));
-                card.Paint += delegate(object sender, PaintEventArgs e)
-                {
-                    using (var pen = new Pen(current ? Ui.Accent : Ui.Border))
-                        e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
-                };
+                card.MinimumSize = new Size(0, Scaled(152));
+                ((SurfacePanel)card).Highlight = current;
                 var layout = Bar();
                 layout.ColumnStyles[0].SizeType = SizeType.Absolute;
                 layout.ColumnStyles[0].Width = Scaled(112);
@@ -442,13 +442,13 @@ namespace NaiwaCompanion
 
                 if (current)
                 {
-                    Label selected = Ui.Label("正在使用", Ui.Small, Ui.Accent);
+                    Label selected = Ui.Label("正在使用", Ui.Caption, Ui.Accent);
                     selected.Margin = new Padding(0, Scaled(4), 0, Scaled(8));
                     text.Controls.Add(selected, 0, 2);
                 }
                 else
                 {
-                    Button use = Ui.Button(choice.Error == null ? "使用" : "查看原因");
+                    Button use = Ui.Button(choice.Error == null ? "切换主题" : "查看原因");
                     use.AccessibleName = choice.Error == null ? "使用" + choice.Name : "查看" + choice.Name + "无法读取的原因";
                     use.Enabled = !busy;
                     use.Margin = Padding.Empty;
@@ -540,11 +540,6 @@ namespace NaiwaCompanion
                 folder = setup.SelectedFolder;
             }
             if (IsDisposed) return;
-            if (ThemeLibrary.HasPackage(folder, "theme.nct"))
-            {
-                await Install(Path.Combine(folder, "theme.nct"));
-                return;
-            }
             SetBusy(true);
             try
             {

@@ -29,6 +29,15 @@ namespace NaiwaCompanion
                 TestCrawlMotion();
                 TestPalette();
                 TestHeadMotion();
+                using (Bitmap small = Theme.DrawDemo(.2, .5, 0, false))
+                using (Bitmap resized = new Bitmap(40, 60))
+                {
+                    byte[] pixels = Painter.ReadPixels(small);
+                    Check(Object.ReferenceEquals(pixels, Painter.ReadPixels(small, pixels)) &&
+                        Painter.ReadPixels(resized, pixels).Length == 40 * 60 * 4, "hit test buffer is reused and resizes with the canvas");
+                    using (Bitmap edge = Painter.Warp(small, true, -1, 1, 0, new RectangleF(271, 0, 17, 30)))
+                        Check(edge.Width == small.Width && edge.Height == small.Height, "local warp supports eye regions touching canvas edges");
+                }
                 using (Theme theme = new Theme(assets))
                 {
                     TestHeadVisual(theme, output);
@@ -221,6 +230,10 @@ namespace NaiwaCompanion
             Check(form.Animation.Head.Held && !form.Animation.Dragging && form.Location == original, "native downward head gesture compresses without moving the window");
             up.Invoke(form, new object[] { new MouseEventArgs(MouseButtons.Left, 1, point.X + 1, point.Y + 60, 0) });
             Check(!form.Animation.Head.Held && !form.Animation.Dragging && form.Location == original, "native release clears capture without a drag or double-click action");
+            down.Invoke(form, new object[] { new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0) });
+            move.Invoke(form, new object[] { new MouseEventArgs(MouseButtons.Left, 0, point.X + 70, point.Y, 0) });
+            form.Capture = false;
+            Check(!form.Animation.Dragging && !form.Animation.Head.Held, "losing mouse capture during a drag always releases the pet");
             form.DemoHeadPress(); Check(form.Animation.Head.Held, "menu demonstration starts the same pressure model");
             form.SetHidden(true); Check(!form.Animation.Head.Active, "fullscreen interruption clears held pressure and reaction");
             form.SetHidden(false);
@@ -443,6 +456,23 @@ namespace NaiwaCompanion
                     w.Write("{\"schemaVersion\":1,\"id\":\"test\",\"name\":\"Test theme\",\"width\":288,\"height\":368,\"idle\":\"idle.png\",\"eyes\":[{\"x\":110,\"y\":57,\"width\":18,\"height\":22}],\"actions\":[{\"id\":\"wave\",\"name\":\"Wave\",\"frames\":4,\"fps\":30,\"prefix\":\"actions/wave/\",\"endPose\":\"idle\"}]}");
             }
             using (Theme fixture = new Theme(folder)) TestRecorded(fixture, output);
+            string library = Path.Combine(folder, "library-" + Guid.NewGuid().ToString("N"));
+            var importer = new ThemeLibrary(output, library);
+            string imported = importer.Import(pack, System.Threading.CancellationToken.None);
+            Check(File.Exists(Path.Combine(imported, "theme.nct")), "theme import publishes a fully decoded fixture");
+            string broken = Path.Combine(folder, "broken.nct");
+            File.Copy(pack, broken, true);
+            using (ZipArchive zip = ZipFile.Open(broken, ZipArchiveMode.Update))
+            {
+                const string last = "actions/wave/0003.png";
+                zip.GetEntry(last).Delete();
+                using (StreamWriter w = new StreamWriter(zip.CreateEntry(last).Open())) w.Write("invalid frame");
+            }
+            bool rejected = false;
+            try { importer.Import(broken, System.Threading.CancellationToken.None); }
+            catch (InvalidDataException error) { rejected = error.Message.Contains("0003.png"); }
+            Check(rejected && Directory.GetDirectories(library).Length == 1 && Directory.Exists(imported),
+                "a damaged last frame is identified during import without publishing a partial theme");
         }
         internal static void Render(string assets, string output)
         {

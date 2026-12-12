@@ -29,13 +29,13 @@ namespace NaiwaCompanion
                 foreach (Snippet item in d.Items)
                     if (item == null || String.IsNullOrWhiteSpace(item.Id) || !ids.Add(item.Id) || String.IsNullOrWhiteSpace(item.Title) || item.Title.Length > 80 || String.IsNullOrWhiteSpace(item.Body) || item.Body.Length > 20000) return false;
                 return true;
-            });
+            }, "Items");
         }
         internal bool Save(string id, string title, string body)
         {
             if (String.IsNullOrWhiteSpace(body) || body.Length > 20000) { Data.Error = "请填写收藏内容，最多 20000 个字符。"; return false; }
             title = (title ?? "").Trim();
-            if (title.Length == 0) { title = body.Trim().Replace("\r", " ").Replace("\n", " "); if (title.Length > 30) title = title.Substring(0, 30); }
+            if (title.Length == 0) { title = body.Trim().Replace("\r", " ").Replace("\n", " "); title = ShortText.Limit(title, 30); }
             if (title.Length > 80) { Data.Error = "标题最多 80 个字符。"; return false; }
             SnippetDocument next = Data.Copy(), before = Data.Copy();
             Snippet item = next.Items.Find(delegate(Snippet s) { return s.Id == id; });
@@ -66,8 +66,7 @@ namespace NaiwaCompanion
         internal SnippetForm(SnippetStore snippets) : base("奶蛙 · 文字收藏", 788, 504)
         {
             store = snippets;
-            Ui.Setup(this, false);
-            LabelAt("文字收藏", 24, 18, 740, 36).Font = Ui.Title;
+            Ui.Header(LabelAt("文字收藏", 24, 16, 366, 40), Symbol.Notes);
 
             Panel library = Ui.Card();
             Place(this, library, 24, 72, 248, 358);
@@ -80,14 +79,14 @@ namespace NaiwaCompanion
             list.BackColor = Ui.Surface;
             list.AccessibleName = "文字收藏列表";
             list.DrawMode = DrawMode.OwnerDrawFixed;
-            list.ItemHeight = U(52);
+            list.ItemHeight = U(58);
             list.DrawItem += DrawCollectionRow;
-            Place(library, list, 14, 82, 220, 213);
+            Place(library, list, 12, 84, 224, 261);
             empty = AddLabel(library, "", Ui.Body, Ui.Muted, 14, 141, 220, 52);
             empty.TextAlign = ContentAlignment.MiddleCenter;
             empty.BringToFront();
-            Button newItem = AddAction(library, "新建", 14, 307, 72, false, delegate { NewDraft(""); });
-            Button fromClipboard = AddAction(library, "收藏剪贴板", 94, 307, 140, false, delegate { CaptureClipboard(); });
+            Button newItem = AddAction(this, "新建", 660, 17, 104, true, delegate { NewDraft(""); });
+            Button fromClipboard = AddAction(this, "收藏剪贴板", 511, 17, 137, false, delegate { CaptureClipboard(); });
 
             Panel editor = Ui.Card();
             Place(this, editor, 288, 72, 476, 358);
@@ -134,6 +133,10 @@ namespace NaiwaCompanion
             LoadItem(FirstItem());
             Rebuild();
             SetStatus(store.Data.Notice, store.Data.ReadOnly);
+            tips.SetToolTip(search, "Ctrl+F 搜索，Esc 清空");
+            tips.SetToolTip(newItem, "Ctrl+N 新建");
+            tips.SetToolTip(save, "Ctrl+S 保存");
+            Ui.FitDialogToWorkingArea(this);
             ActiveControl = store.Data.Value.Items.Count == 0 && !store.Data.ReadOnly ? body : search;
         }
 
@@ -173,16 +176,12 @@ namespace NaiwaCompanion
         private void PlaceTextBox(Control parent, TextBox field, int x, int y, int width, int height)
         {
             Panel frame = Ui.Card();
-            frame.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (Pen line = new Pen(field.Focused ? Ui.Accent : Ui.Border))
-                    e.Graphics.DrawRectangle(line, 0, 0, frame.Width - 1, frame.Height - 1);
-            };
+            frame.BackColor = Ui.Background;
             frame.Click += delegate { field.Focus(); };
-            field.Enter += delegate { frame.Invalidate(); };
-            field.Leave += delegate { frame.Invalidate(); };
+            field.Enter += delegate { ((SurfacePanel)frame).Highlight = true; frame.Invalidate(); };
+            field.Leave += delegate { ((SurfacePanel)frame).Highlight = false; frame.Invalidate(); };
             field.BorderStyle = BorderStyle.None;
-            field.BackColor = Ui.Surface;
+            field.BackColor = frame.BackColor;
             field.ForeColor = Ui.Text;
             Place(frame, field, 8, 6, width - 16, height - 12);
             Place(parent, frame, x, y, width, height);
@@ -194,16 +193,24 @@ namespace NaiwaCompanion
             Snippet item = (Snippet)list.Items[e.Index];
             bool selected = (e.State & DrawItemState.Selected) != 0;
             Color fill = selected ? Ui.Soft : Ui.Surface;
-            using (SolidBrush brush = new SolidBrush(fill)) e.Graphics.FillRectangle(brush, e.Bounds);
+            using (SolidBrush brush = new SolidBrush(Ui.Surface)) e.Graphics.FillRectangle(brush, e.Bounds);
+            if (selected) Ui.Round(e.Graphics, Rectangle.Inflate(e.Bounds, 0, -U(2)), U(8), fill, fill);
             Rectangle titleArea = new Rectangle(e.Bounds.X + U(10), e.Bounds.Y + U(6), e.Bounds.Width - U(20), U(22));
-            Rectangle previewArea = new Rectangle(titleArea.Left, e.Bounds.Y + U(29), titleArea.Width, U(16));
+            Rectangle previewArea = new Rectangle(titleArea.Left, e.Bounds.Y + U(31), titleArea.Width, U(21));
             const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-            TextRenderer.DrawText(e.Graphics, item.Title, Ui.Body, titleArea, selected ? Ui.Accent : Ui.Text, flags);
+            TextRenderer.DrawText(e.Graphics, item.Title, Ui.Caption, titleArea, selected ? Ui.Accent : Ui.Text, flags);
             string preview = item.Body.TrimStart();
             int end = preview.IndexOfAny(new char[] { '\r', '\n' });
             if (end >= 0) preview = preview.Substring(0, end);
             TextRenderer.DrawText(e.Graphics, preview, Ui.Small, previewArea, Ui.Muted, flags);
             e.DrawFocusRectangle();
+        }
+
+        internal bool ConfirmExit()
+        {
+            if (!dirty) return true;
+            Reveal(TopMost);
+            return ResolveDraft();
         }
 
         private bool ResolveDraft()
@@ -372,6 +379,9 @@ namespace NaiwaCompanion
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == (Keys.Control | Keys.F)) { search.Focus(); search.SelectAll(); return true; }
+            if (keyData == (Keys.Control | Keys.N)) { NewDraft(""); return true; }
+            if (keyData == Keys.Escape && search.Focused && search.TextLength > 0) { search.Clear(); return true; }
             if (keyData == (Keys.Control | Keys.S) && save.Enabled)
             {
                 SaveCurrent();

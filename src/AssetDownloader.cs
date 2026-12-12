@@ -72,10 +72,12 @@ namespace NaiwaCompanion
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(U(476), U(253));
             Label title = Ui.Label("选择奶蛙素材", Ui.Title);
-            title.Location = new Point(U(24), U(21));
+            Ui.Header(title, Symbol.Theme);
+            title.Location = new Point(U(24), U(14));
             Panel card = Ui.Card();
             card.SetBounds(U(24), U(68), U(428), U(118));
-            Label detail = Ui.Label("经典素材来自原作者 yugh6，约 26 MB。", Ui.Body);
+            card.BackColor = Ui.Soft;
+            Label detail = Ui.Label("经典素材来自原作者 yugh6，约 26 MB。", Ui.Body, Ui.Deep);
             detail.Location = new Point(U(14), U(15));
             status.AutoSize = false;
             status.AutoEllipsis = true;

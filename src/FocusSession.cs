@@ -17,7 +17,16 @@ namespace NaiwaCompanion
         internal int Minutes { get; private set; }
         internal int RemainingSeconds { get; private set; }
         internal FocusState State { get; private set; }
-        internal bool IsBreak { get { return Minutes == 5; } }
+        internal const int MaxMinutes = 120;
+        internal bool IsBreak { get; private set; }
+        internal string TimeText
+        {
+            get { return String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:00}:{1:00}", RemainingSeconds / 60, RemainingSeconds % 60); }
+        }
+        internal string Summary
+        {
+            get { return (IsBreak ? "休息" : "专注") + (State == FocusState.Paused ? "已暂停" : "中") + " · " + TimeText; }
+        }
         internal bool Active { get { return State == FocusState.Running || State == FocusState.Paused; } }
         internal bool Quiet { get { return Active && !IsBreak; } }
         internal string CompletionText { get { return IsBreak ? "休息结束" : "专注完成"; } }
@@ -34,11 +43,12 @@ namespace NaiwaCompanion
         [DllImport("kernel32.dll")]
         internal static extern long GetTickCount64();
 
-        internal void SelectMinutes(int minutes)
+        internal void SelectMinutes(int minutes, bool isBreak = false)
         {
-            if (minutes != 5 && minutes != 25 && minutes != 50) throw new ArgumentOutOfRangeException("minutes");
-            if (Active || Minutes == minutes) return;
+            if (minutes < 1 || minutes > MaxMinutes || (isBreak && minutes != 5)) throw new ArgumentOutOfRangeException("minutes");
+            if (Active || (Minutes == minutes && IsBreak == isBreak)) return;
             Minutes = minutes;
+            IsBreak = isBreak;
             State = FocusState.Ready;
             RemainingSeconds = Minutes * 60;
             Notify();

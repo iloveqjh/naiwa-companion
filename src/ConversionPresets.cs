@@ -48,7 +48,7 @@ namespace NaiwaCompanion
 
         internal ConversionPresetStore(string file)
         {
-            Data = new LocalData<ConversionPresetData>(file, Valid);
+            Data = new LocalData<ConversionPresetData>(file, Valid, "Items");
         }
 
         internal static ConversionPresetStore Load(bool ephemeral)
@@ -197,7 +197,7 @@ namespace NaiwaCompanion
             ClientSize = new Size(U(586), U(350));
             Ui.Setup(this, false);
 
-            Add(Ui.Label("转换预设", Ui.Title), 22, 13, 470, 43);
+            Ui.Header(Add(Ui.Label("转换预设"), 22, 13, 470, 43), Symbol.Tools);
             Add(Ui.Label("自定义预设", Ui.Heading), 22, 70, 180, 25);
             Add(Ui.Label("名称"), 230, 70, 333, 25);
             name.AccessibleName = "预设名称";
@@ -206,6 +206,19 @@ namespace NaiwaCompanion
 
             items.BorderStyle = BorderStyle.None;
             items.IntegralHeight = false;
+            items.DrawMode = DrawMode.OwnerDrawFixed;
+            items.ItemHeight = U(34);
+            items.DrawItem += delegate(object sender, DrawItemEventArgs e)
+            {
+                if (e.Index < 0 || e.Index >= items.Items.Count) return;
+                bool selected = (e.State & DrawItemState.Selected) != 0;
+                e.Graphics.FillRectangle(Brushes.White, e.Bounds);
+                if (selected) Ui.Round(e.Graphics, Rectangle.Inflate(e.Bounds, -U(2), -U(2)), U(6), Ui.Soft, Ui.Soft);
+                TextRenderer.DrawText(e.Graphics, items.Items[e.Index].ToString(), Ui.Body,
+                    Rectangle.Inflate(e.Bounds, -U(8), 0), selected ? Ui.Accent : Ui.Text,
+                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                e.DrawFocusRectangle();
+            };
             items.AccessibleName = "自定义预设列表";
             Add(items, 22, 99, 185, 145);
             empty = Add(Ui.Label("暂无自定义预设", Ui.Small, Ui.Muted), 22, 99, 185, 145);

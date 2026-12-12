@@ -51,13 +51,29 @@ namespace NaiwaCompanion
             focus.Refresh();
             check(focus.State == FocusState.Ended && notifications == 1 && !focus.Quiet, "ending early clears the timer without a completion");
 
-            focus.SelectMinutes(5);
+            focus.SelectMinutes(5, true);
             focus.Start();
             check(!focus.Quiet && focus.IsBreak && focus.RemainingSeconds == 300, "five-minute break leaves ordinary reminders enabled");
             now += 305000;
             focus.Refresh();
             focus.Refresh();
             check(focus.State == FocusState.Completed && notifications == 2 && !recent, "a delayed refresh records completion without an overdue popup");
+
+            focus.SelectMinutes(5);
+            focus.Start();
+            check(focus.Quiet && !focus.IsBreak && focus.Summary.Contains("05:00"), "custom five-minute focus remains distinct from a break");
+            focus.Pause();
+            focus.SelectMinutes(5, true);
+            check(!focus.IsBreak && focus.Summary.Contains("已暂停"), "paused timer cannot be reclassified as a break");
+            focus.End();
+            focus.SelectMinutes(120);
+            check(focus.TimeText == "120:00", "long custom timers display all minute digits");
+            foreach (int invalid in new[] { 0, 121 })
+            {
+                bool rejected = false;
+                try { focus.SelectMinutes(invalid); } catch (ArgumentOutOfRangeException) { rejected = true; }
+                check(rejected && focus.Minutes == 120, "invalid duration leaves the timer unchanged: " + invalid);
+            }
         }
 
         private static void TestQuietPolicy(Action<bool, string> check)
@@ -106,16 +122,26 @@ namespace NaiwaCompanion
             var todos = new TodoStore(null);
             todos.Add("整理资料");
             todos.Add("核对进度");
-            var focus = new FocusSession(() => 0);
+            long now = 0;
+            var focus = new FocusSession(() => now);
             using (var form = new FocusForm(focus, todos))
             {
-                form.Reveal(false);
+                form.Reveal(false, true);
+                check(!form.Visible && form.IsSuspended, "requests made during fullscreen wait without flashing the timer");
+                form.SuspendForFullscreen(false);
+                check(form.Visible && !form.IsSuspended, "deferred focus window appears once fullscreen ends");
                 Application.DoEvents();
                 var tasks = form.Controls.OfType<ComboBox>().Single(control => control.AccessibleName == "关联未完成待办");
                 var finish = form.Controls.OfType<Button>().Single(control => control.Text == "完成待办");
                 var start = form.Controls.OfType<Button>().Single(control => control.Text == "开始");
                 string first = todos.Items[0].Id, second = todos.Items[1].Id;
-                tasks.SelectedIndex = 1;
+                var mode = form.Controls.OfType<ComboBox>().Single(control => control.AccessibleName == "计时模式");
+                var custom = form.Controls.OfType<NumericUpDown>().Single();
+                mode.SelectedIndex = 3;
+                custom.Value = 35;
+                form.LinkTask(first);
+                check(tasks.SelectedIndex == 1 && focus.TimeText == "35:00" && custom.Visible && !focus.Active,
+                    "linking from the todo panel selects by ID without starting the configured timer");
                 todos.Toggle(first);
                 check(!finish.Enabled && tasks.SelectedIndex == 0 && todos.Items[0].Completed, "external todo completion clears the linked choice and cannot reopen it");
 
@@ -123,6 +149,17 @@ namespace NaiwaCompanion
                 todos.Edit(second, "核对今天的进度");
                 check(finish.Enabled && tasks.SelectedItem.ToString() == "核对今天的进度", "linked todo survives a title edit through its original ID");
                 start.PerformClick();
+                form.LinkTask(second);
+                check(!custom.Enabled && !mode.Enabled && focus.TimeText == "35:00" && focus.Active,
+                    "active timer locks duration and keeps the deadline when relinking a task");
+                now = 748000;
+                focus.Refresh();
+                Application.DoEvents();
+                using (var bitmap = new Bitmap(form.Width, form.Height))
+                {
+                    form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(Path.Combine(output, "focus.png"), ImageFormat.Png);
+                }
                 finish.PerformClick();
                 check(focus.State == FocusState.Running && todos.Items[1].Completed && todos.PendingCount == 0 && todos.CanUndo,
                     "explicit completion updates the shared todo and leaves the timer running");
@@ -131,12 +168,6 @@ namespace NaiwaCompanion
                 check(!form.Visible && focus.State == FocusState.Running, "closing the timer window leaves the active session running");
                 form.Reveal(false);
                 check(form.Visible && start.Text == "暂停", "reopening the timer restores the active controls");
-                Application.DoEvents();
-                using (var bitmap = new Bitmap(form.Width, form.Height))
-                {
-                    form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
-                    bitmap.Save(Path.Combine(output, "focus.png"), ImageFormat.Png);
-                }
             }
         }
     }

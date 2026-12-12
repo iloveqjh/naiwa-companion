@@ -112,7 +112,7 @@ namespace NaiwaCompanion
                 BlinkFrames = Convert.ToInt32(meta["blinkFrames"]); BlinkFps = Convert.ToDouble(meta["blinkFps"]);
                 if (meta.ContainsKey("eyeFrames")) lookFrames = Convert.ToInt32(meta["eyeFrames"]);
                 if (lookFrames < 1 || lookFrames > 60) throw new InvalidDataException("眼神帧数无效。");
-                if (Width < 32 || Height < 32 || Width > 1024 || Height > 1024 || Frames < 1 || Frames > 2000 || Fps < 1 || Fps > 120 || BlinkFrames < 1 || BlinkFrames > 60 || BlinkFps < 1 || BlinkFps > 120)
+                if (Width < 32 || Height < 32 || Width > 1024 || Height > 1024 || Frames < 1 || Frames > 2000 || !(Fps >= 1 && Fps <= 120) || BlinkFrames < 1 || BlinkFrames > 60 || !(BlinkFps >= 1 && BlinkFps <= 120))
                     throw new InvalidDataException("素材包参数不在支持范围内。");
                 // Reject missing entries before starting animation, so a bad pack cannot fail half way through.
                 Entry("look/00.png", 8 * 1024 * 1024);
@@ -141,6 +141,35 @@ namespace NaiwaCompanion
                 using (Graphics g = Graphics.FromImage(result)) { g.CompositingMode = CompositingMode.SourceCopy; g.DrawImageUnscaled(image, 0, 0); }
                 if (Recorded) ApplyPalette(result, Manifest.colorGamma, Manifest.colorGreen, Manifest.colorBlue);
                 return result;
+            }
+        }
+        // Import runs on a background thread. Check every actual frame once here;
+        // normal startup and switching keep their lazy 16-frame cache.
+        internal void ValidateFrames(System.Threading.CancellationToken cancellation)
+        {
+            if (Recorded)
+            {
+                foreach (RecordedAction action in Manifest.actions)
+                    ValidateSequence(action.prefix, action.frames, "0000", cancellation);
+            }
+            else
+            {
+                ValidateSequence("look/", lookFrames, "00", cancellation);
+                ValidateSequence("blink/0/", BlinkFrames, "00", cancellation);
+                ValidateSequence("laugh/", Frames, "0000", cancellation);
+            }
+        }
+        private void ValidateSequence(string prefix, int count, string format, System.Threading.CancellationToken cancellation)
+        {
+            for (int index = 0; index < count; index++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                string name = prefix + index.ToString(format) + ".png";
+                try { using (Bitmap frame = Decode(name)) { } }
+                catch (Exception e)
+                {
+                    throw new InvalidDataException("动作帧无法读取，请检查 " + name + "。 " + e.Message, e);
+                }
             }
         }
         private Bitmap Cached(string name)

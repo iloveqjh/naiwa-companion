@@ -25,12 +25,21 @@ namespace NaiwaCompanion
         { return new LocalData<ConverterTools>(ephemeral ? null : Path.Combine(Preferences.DirectoryPath, "conversion-tools.json"), delegate(ConverterTools t) { return t.Version == 1 && t.Ffmpeg != null && t.Poppler != null; }); }
         internal string Find(string executable)
         {
-            string specified = executable == "ffmpeg.exe" ? Ffmpeg : Path.Combine(Poppler, executable);
+            string specified = executable == "ffmpeg.exe" ? Ffmpeg : String.IsNullOrWhiteSpace(Poppler) ? null : Path.Combine(Poppler, executable);
             if (File.Exists(specified)) return Path.GetFullPath(specified);
             string bundled = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tools", executable == "ffmpeg.exe" ? "ffmpeg" : "poppler", executable);
             if (File.Exists(bundled)) return bundled;
             foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-                try { string candidate = Path.Combine(folder.Trim('"'), executable); if (File.Exists(candidate)) return Path.GetFullPath(candidate); } catch { }
+            {
+                string directory = folder.Trim().Trim('"');
+                if (directory.Length == 0) continue;
+                try
+                {
+                    string candidate = Path.Combine(directory, executable);
+                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+                }
+                catch (ArgumentException) { } // Ignore malformed PATH entries.
+            }
             return null;
         }
     }
@@ -39,11 +48,13 @@ namespace NaiwaCompanion
     {
         public string Input, Format, Work, ResultFile, ProcessFile;
         public ConverterTools Tools;
+        internal int InputPages;
+        internal bool FontWarning;
     }
     internal sealed class ConversionReceipt
     {
         public bool Success;
-        public string Error = "", Note = "", Output = "", SourceHash = "";
+        public string Error = "", Note = "", Output = "", SourceHash = "", Warning = "";
         public List<string> Files = new List<string>();
     }
     internal sealed class ConversionProcess { public int Id; public long Started; public string Name; }
@@ -97,36 +108,44 @@ namespace NaiwaCompanion
         private static string Hash(string file, CancellationToken cancel)
         {
             cancel.ThrowIfCancellationRequested();
-            using (SHA256 hash = SHA256.Create())
             using (FileStream stream = File.OpenRead(file))
+                return TransferHash(stream, null, new byte[128 * 1024], cancel);
+        }
+
+        // Keep the source read-locked through verification. A second pass over the
+        // destination checks the bytes actually written, including empty files.
+        internal static string CopyVerified(string source, string destination, byte[] buffer, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            using (FileStream input = File.OpenRead(source))
             {
-                if (!cancel.CanBeCanceled) return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
-                byte[] buffer = new byte[128 * 1024];
+                string digest;
+                using (FileStream output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    digest = TransferHash(input, output, buffer, cancel);
+                    output.Flush(true);
+                }
+                using (FileStream copy = File.OpenRead(destination))
+                    if (copy.Length != input.Length || TransferHash(copy, null, buffer, cancel) != digest)
+                        throw new IOException("复制校验未通过，请重试。");
+                return digest;
+            }
+        }
+
+        private static string TransferHash(Stream input, Stream output, byte[] buffer, CancellationToken cancel)
+        {
+            using (SHA256 hash = SHA256.Create())
+            {
                 int read;
-                while ((read = stream.Read(buffer, 0, buffer.Length)) != 0)
+                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     cancel.ThrowIfCancellationRequested();
+                    if (output != null) output.Write(buffer, 0, read);
                     hash.TransformBlock(buffer, 0, read, buffer, 0);
                 }
                 cancel.ThrowIfCancellationRequested();
                 hash.TransformFinalBlock(buffer, 0, 0);
                 return BitConverter.ToString(hash.Hash).Replace("-", "");
-            }
-        }
-        private static void CopySnapshot(string source, string snapshot, CancellationToken cancel)
-        {
-            cancel.ThrowIfCancellationRequested();
-            using (FileStream input = File.OpenRead(source))
-            using (FileStream output = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                byte[] buffer = new byte[128 * 1024];
-                int read;
-                while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    output.Write(buffer, 0, read);
-                }
-                cancel.ThrowIfCancellationRequested();
             }
         }
         internal static string Quote(string value)
@@ -147,25 +166,29 @@ namespace NaiwaCompanion
         { return new JavaScriptSerializer().Deserialize<T>(File.ReadAllText(path, Encoding.UTF8)); }
         internal static ConversionReceipt Convert(ConversionRequest request, ConverterTools tools, CancellationToken cancel, Action<string> status)
         {
-            string source = Path.GetFullPath(request.Source), root = Path.GetFullPath(request.OutputDirectory), stage = null, processFile = null;
-            string target = request.Format.ToLowerInvariant().TrimStart('.');
+            string root = null, stage = null, processFile = null;
             ConversionReceipt result = new ConversionReceipt();
             try
             {
                 cancel.ThrowIfCancellationRequested();
+                if (request == null || String.IsNullOrWhiteSpace(request.Source) || String.IsNullOrWhiteSpace(request.OutputDirectory) || String.IsNullOrWhiteSpace(request.Format))
+                    throw new InvalidDataException("请指定原文件、保存目录和目标格式。");
+                string source = Path.GetFullPath(request.Source), target = request.Format.ToLowerInvariant().TrimStart('.');
+                root = Path.GetFullPath(request.OutputDirectory);
                 if (!File.Exists(source)) throw new IOException("找不到原文件。");
                 string unavailable = Availability(source, target, tools); if (unavailable.Length > 0) throw new InvalidOperationException(unavailable);
                 if (new FileInfo(source).Length == 0 || new FileInfo(source).Length > 16L * 1024 * 1024 * 1024) throw new IOException("文件为空或超过 16 GB，未开始转换。");
                 Directory.CreateDirectory(root); stage = Path.Combine(root, ".naiwa-work-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(stage);
                 status("检查原文件…");
-                string sourceHash = Hash(source, cancel), input = Path.Combine(stage, "input" + Path.GetExtension(source));
+                cancel.ThrowIfCancellationRequested();
+                string input = Path.Combine(stage, "input" + Path.GetExtension(source));
                 status("复制工作副本…");
-                CopySnapshot(source, input, cancel);
-                if (Hash(input, cancel) != sourceHash || Hash(source, cancel) != sourceHash) throw new IOException("复制期间原文件发生变化，请保存文件后重试。");
+                string sourceHash = CopyVerified(source, input, new byte[128 * 1024], cancel);
                 string jobFile = Path.Combine(stage, "job.json");
                 ConversionJob job = new ConversionJob { Input = input, Format = target, Work = Path.Combine(stage, "result"), ResultFile = Path.Combine(stage, "result.json"), ProcessFile = Path.Combine(stage, "processes.json"), Tools = tools };
                 processFile = job.ProcessFile;
                 WriteJson(jobFile, job); status("转换与完整性校验…");
+                cancel.ThrowIfCancellationRequested();
                 using (Process worker = Process.Start(new ProcessStartInfo(ApplicationPath(), "--convert-worker " + Quote(jobFile)) { UseShellExecute = false, CreateNoWindow = true }))
                 {
                     Stopwatch elapsed = Stopwatch.StartNew(); int seconds = In(Path.GetExtension(source).ToLowerInvariant(), Videos) || In(Path.GetExtension(source).ToLowerInvariant(), Audio) ? 1800 : 240;
@@ -179,8 +202,8 @@ namespace NaiwaCompanion
                     result = ReadJson<ConversionReceipt>(job.ResultFile);
                     if (!result.Success || worker.ExitCode != 0) throw new IOException(String.IsNullOrEmpty(result.Error) ? "转换未通过校验。" : result.Error);
                 }
-                if (Hash(source, cancel) != sourceHash) throw new IOException("转换期间原文件发生变化，结果未交付；请保存后重试。");
-                cancel.ThrowIfCancellationRequested(); status("保存已校验结果…");
+                status("保存已校验结果…");
+                if (Hash(source, cancel) != sourceHash) throw new IOException("转换期间原文件发生变化，结果未交付，请保存后重试。");
                 string baseName = Path.GetFileNameWithoutExtension(source) + "_转换";
                 if (result.Files.Count == 1)
                 {
@@ -233,6 +256,26 @@ namespace NaiwaCompanion
             if (!File.Exists(path)) return;
             try { foreach (ConversionProcess record in ReadJson<List<ConversionProcess>>(path)) try { using (Process process = Process.GetProcessById(record.Id)) if (process.StartTime.ToUniversalTime().Ticks == record.Started && process.ProcessName == record.Name) process.Kill(); } catch { } } catch { }
         }
+        internal static bool ToolFailed(string executable, int exitCode, string stderr, ConversionJob job = null)
+        {
+            if (exitCode != 0) return true;
+            string tool = Path.GetFileName(executable);
+            // Poppler may lack optional glyph-to-Unicode maps under a localized
+            // install path. Only page counting and rasterization can proceed.
+            if (String.Equals(tool, "pdfinfo.exe", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(tool, "pdftoppm.exe", StringComparison.OrdinalIgnoreCase))
+                stderr = Regex.Replace(stderr, @"(?m)^I/O Error: Couldn't open 'nameToUnicode' file '[^'\r\n]+'\r?$", "");
+            // Some Windows builds report these two fallback fonts even on a
+            // Helvetica-only page. Keep a visible warning and still validate all pages.
+            if (job != null && String.Equals(tool, "pdftoppm.exe", StringComparison.OrdinalIgnoreCase) &&
+                (job.Format == "jpg" || job.Format == "png" || job.Format == "pdf"))
+            {
+                string remaining = Regex.Replace(stderr, @"(?m)^Syntax Error: No display font for '(Symbol|ArialUnicode)'\r?$", "");
+                if (remaining != stderr) job.FontWarning = true;
+                stderr = remaining;
+            }
+            return Regex.IsMatch(stderr, @"Syntax Error|I/O Error|Error opening|Invalid data|Couldn't", RegexOptions.IgnoreCase);
+        }
         internal static string RunTool(ConversionJob job, string executable, params string[] args)
         {
             if (String.IsNullOrEmpty(executable)) throw new FileNotFoundException("所需转换工具尚未配置。");
@@ -244,7 +287,7 @@ namespace NaiwaCompanion
                 RegisterProcess(job.ProcessFile, process);
                 Task<string> output = process.StandardOutput.ReadToEndAsync(), error = process.StandardError.ReadToEndAsync();
                 process.WaitForExit(); string stdout = output.Result, stderr = error.Result;
-                if (process.ExitCode != 0 || Regex.IsMatch(stderr, @"Syntax Error|Error opening|Invalid data|Couldn't", RegexOptions.IgnoreCase)) throw new IOException("转换 / 校验工具未通过：" + (stderr.Length > 700 ? stderr.Substring(0, 700) : stderr));
+                if (ToolFailed(executable, process.ExitCode, stderr, job)) throw new IOException("转换 / 校验工具未通过：" + ShortText.Limit(stderr, 700));
                 return stdout;
             }
         }
@@ -270,6 +313,7 @@ namespace NaiwaCompanion
                 else MediaInput(job);
                 foreach (string output in Directory.GetFiles(job.Work)) { Validate(output, job); receipt.Files.Add(Path.GetFileName(output)); }
                 if (receipt.Files.Count == 0) throw new IOException("没有生成可用文件。");
+                if (job.FontWarning) receipt.Warning = "PDF 工具缺少备用字体，请核对文字和符号。";
                 receipt.Success = true;
             }
             catch (Exception e) { receipt.Success = false; receipt.Error = e.GetBaseException().Message; }
@@ -282,7 +326,12 @@ namespace NaiwaCompanion
                 string output = Path.Combine(job.Work, "result.txt"); RunTool(job, job.Tools.Find("pdftotext.exe"), "-layout", "-enc", "UTF-8", job.Input, output);
                 if (String.IsNullOrWhiteSpace(File.ReadAllText(output))) throw new IOException("PDF 中未找到可提取文字；扫描件需要 OCR，原文件未改动。");
             }
-            else RunTool(job, job.Tools.Find("pdftoppm.exe"), job.Format == "png" ? "-png" : "-jpeg", "-r", "144", job.Input, Path.Combine(job.Work, "page"));
+            else
+            {
+                RunTool(job, job.Tools.Find("pdftoppm.exe"), job.Format == "png" ? "-png" : "-jpeg", "-r", "144", job.Input, Path.Combine(job.Work, "page"));
+                if (Directory.GetFiles(job.Work, "page-*." + job.Format).Length != job.InputPages)
+                    throw new IOException("导出的图片数量与 PDF 页数不一致，未交付结果。");
+            }
         }
         private static void ImageInput(ConversionJob job)
         {
@@ -390,10 +439,13 @@ namespace NaiwaCompanion
             else if (ext == ".pdf")
             {
                 string info = RunTool(job, job.Tools.Find("pdfinfo.exe"), output); Match pages = Regex.Match(info, @"(?m)^Pages:\s+(\d+)");
-                if (!pages.Success || Int32.Parse(pages.Groups[1].Value) <= 0 || Int32.Parse(pages.Groups[1].Value) > 2000) throw new IOException("PDF 页数异常或超过 2000 页，未交付结果。");
+                int pageCount;
+                if (!pages.Success || !Int32.TryParse(pages.Groups[1].Value, out pageCount) || pageCount <= 0 || pageCount > 2000)
+                    throw new IOException("PDF 页数异常或超过 2000 页，未交付结果。");
+                if (output == job.Input) job.InputPages = pageCount;
                 string verify = Path.Combine(Path.GetDirectoryName(job.Work), "verify-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(verify);
                 RunTool(job, job.Tools.Find("pdftoppm.exe"), "-png", "-r", "12", output, Path.Combine(verify, "page"));
-                if (Directory.GetFiles(verify, "*.png").Length != Int32.Parse(pages.Groups[1].Value)) throw new IOException("PDF 页面未全部通过解析。");
+                if (Directory.GetFiles(verify, "*.png").Length != pageCount) throw new IOException("PDF 页面未全部通过解析。");
             }
             else if (ext == ".webp" || In(ext, Videos) || In(ext, Audio)) RunTool(job, job.Tools.Find("ffmpeg.exe"), "-v", "error", "-xerror", "-nostdin", "-err_detect", "explode", "-i", output, "-f", "null", "-");
             else if (In(ext, Pictures)) using (Image image = Image.FromFile(output))

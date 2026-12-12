@@ -14,3 +14,14 @@ error.log
 *.zip
 *.pdb
 .vs/
+*.download
+*.bak
+*.damaged-*
+/data/
+todos.json
+snippets.json
+speech.json
+conversion-tools.json
+conversion-presets.json
+pocket-pins-*.json
+download-error.txt

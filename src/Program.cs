@@ -42,16 +42,17 @@ namespace NaiwaCompanion
                     File.WriteAllText(output, "Found=" + (found != IntPtr.Zero) + "\nVisible=" + Desktop.IsWindowVisible(found) + "\nBounds=" + box.L + "," + box.T + "," + box.R + "," + box.B + "\nCrawling=" + ((state & 2) != 0) + "\nPlaying=" + ((state & 4) != 0) + "\nHeadHeld=" + ((state & 8) != 0) + "\nHeadActive=" + ((state & 16) != 0) + "\nSoundEnabled=" + ((state & 32) != 0) + "\nReactionSoundReady=" + ((state & 64) != 0) + "\nTodoVisible=" + ((state & 128) != 0), Encoding.UTF8); return;
                 }
                 if (Array.IndexOf(args, "--quit") >= 0) { Desktop.PostMessage(Desktop.FindWindow(null, Desktop.WindowName), 0x10, IntPtr.Zero, IntPtr.Zero); return; }
-                Preferences prefs = Preferences.Load(); string folder = Argument(args, "--assets");
-                if (folder == null) folder = ThemeLibrary.HasPackage(prefs.ThemeFolder, "theme.nct")
-                    ? prefs.ThemeFolder
-                    : ThemeLibrary.ClassicFolder(prefs.Assets, AppDomain.CurrentDomain.BaseDirectory);
+                string folder = Argument(args, "--assets");
                 output = Argument(args, "--self-test");
                 if (output != null) { Environment.ExitCode = SelfTests.Run(folder, output); return; }
-                output = Argument(args, "--render");
-                if (output != null) { SelfTests.Render(folder, output); return; }
-                output = Argument(args, "--render-press");
-                if (output != null) { SelfTests.RenderHeadPress(folder, output); return; }
+                string render = Argument(args, "--render"), press = Argument(args, "--render-press");
+                if (render != null || press != null)
+                {
+                    if (folder == null) folder = SelectedFolder(Preferences.Load());
+                    if (render != null) SelfTests.Render(folder, render);
+                    else SelfTests.RenderHeadPress(folder, press);
+                    return;
+                }
                 bool first;
                 using (Mutex single = new Mutex(true, "Local\\NaiwaCompanion.1", out first))
                 {
@@ -68,6 +69,8 @@ namespace NaiwaCompanion
                         return;
                     }
                     Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) { Report(e.Exception); Application.Exit(); };
+                    Preferences prefs = Preferences.Load();
+                    if (folder == null) folder = SelectedFolder(prefs);
                     Theme theme = null;
                     try { theme = new Theme(folder); }
                     catch (Exception e) { Preferences.Log(e); MessageBox.Show("素材暂时无法读取，请重新准备原版素材。\n\n" + e.Message, "奶蛙陪伴"); }
@@ -100,6 +103,11 @@ namespace NaiwaCompanion
                 }
             }
             catch (Exception e) { Report(e); Environment.ExitCode = 1; }
+        }
+        private static string SelectedFolder(Preferences prefs)
+        {
+            return ThemeLibrary.HasPackage(prefs.ThemeFolder, "theme.nct") ? prefs.ThemeFolder
+                : ThemeLibrary.ClassicFolder(prefs.Assets, AppDomain.CurrentDomain.BaseDirectory);
         }
         private static void Report(Exception e)
         {

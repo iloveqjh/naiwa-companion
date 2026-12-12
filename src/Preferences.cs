@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 using System;
 using System.IO;
-using System.Text;
-using System.Web.Script.Serialization;
 
 namespace NaiwaCompanion
 {
@@ -18,26 +16,28 @@ namespace NaiwaCompanion
         public bool AllowFileDrop = true;
         internal bool Ephemeral;
         internal static string DirectoryPath { get { return StoragePaths.Current.DataDirectory; } }
-        internal static Preferences Load()
+        public int Version = 1;
+        private LocalData<Preferences> storage;
+        internal string Notice { get { return storage == null ? "" : storage.Notice; } }
+        internal string Error { get { return storage == null ? "" : storage.Error; } }
+
+        internal static Preferences Load(string path = null)
         {
-            try
-            {
-                Preferences p = new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(Path.Combine(DirectoryPath, "settings.json")));
-                p.Size = Math.Max(50, Math.Min(150, p.Size)); return p;
-            }
-            catch { return new Preferences(); }
+            // 1.8 and earlier wrote Size but no schema version.
+            var data = new LocalData<Preferences>(path ?? Path.Combine(DirectoryPath, "settings.json"),
+                p => p.Version == 1 && ValidFolder(p.Assets) && ValidFolder(p.ThemeFolder), "Size", true);
+            Preferences value = data.Value;
+            value.Size = Math.Max(50, Math.Min(150, value.Size));
+            value.storage = data;
+            return value;
         }
-        internal void Save()
+        private static bool ValidFolder(string folder)
         {
-            if (Ephemeral) return;
-            try
-            {
-                Directory.CreateDirectory(DirectoryPath);
-                string file = Path.Combine(DirectoryPath, "settings.json"), temp = file + ".tmp";
-                File.WriteAllText(temp, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(false));
-                if (File.Exists(file)) File.Replace(temp, file, null); else File.Move(temp, file);
-            }
-            catch (Exception e) { Log(e); }
+            return folder != null && folder.IndexOfAny(Path.GetInvalidPathChars()) < 0;
+        }
+        internal bool Save()
+        {
+            return Ephemeral || (storage != null && storage.Save(this));
         }
         internal static void Log(Exception e)
         { try { Directory.CreateDirectory(DirectoryPath); File.AppendAllText(Path.Combine(DirectoryPath, "error.log"), DateTime.Now.ToString("s") + " " + e.Message + Environment.NewLine); } catch { } }

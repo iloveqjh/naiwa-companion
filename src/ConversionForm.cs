@@ -15,7 +15,7 @@ namespace NaiwaCompanion
         private sealed class Entry
         {
             internal string Source, Format, Output;
-            internal string Blocker = "", Error = "";
+            internal string Blocker = "", Error = "", Warning = "";
             internal bool Cancelled, ManualFormat;
         }
 
@@ -33,7 +33,7 @@ namespace NaiwaCompanion
             public override string ToString() { return label; }
         }
 
-        private readonly ListView files = new ListView();
+        private readonly ListView files = new FileList();
         private readonly ComboBox formats = new ComboBox();
         private readonly ComboBox presets = new ComboBox();
         private readonly TextBox destination = new TextBox();
@@ -44,6 +44,7 @@ namespace NaiwaCompanion
         private readonly Label count, summary, note, scope, empty, presetDetails;
         private readonly Button start, add, remove, chooseDirectory, configure, cancel, reveal, applyPreset, managePresets;
         private readonly Panel dropZone;
+        private readonly Button requeue, clearCompleted;
         private CancellationTokenSource cancellation;
         private Task<ConversionReceipt> workTask;
         private bool updatingFormats, updatingQueue, running, stopping;
@@ -54,7 +55,6 @@ namespace NaiwaCompanion
         {
             tools = ConverterTools.Load(ephemeral);
             this.presetStore = presetStore ?? ConversionPresetStore.Load(ephemeral);
-            Ui.Setup(this, false);
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true;
             Rectangle screen = Screen.FromPoint(MousePosition).WorkingArea;
@@ -68,7 +68,7 @@ namespace NaiwaCompanion
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             int minimumContentHeight = layout.Padding.Vertical + U(106);
-            foreach (int height in new[] { 52, 74, 41, 0, 12, 165, 57 })
+            foreach (int height in new[] { 55, 74, 49, 0, 12, 165, 57 })
             {
                 if (height == 0) layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
                 else
@@ -82,20 +82,24 @@ namespace NaiwaCompanion
             AutoScrollMinSize = new Size(0, minimumContentHeight);
 
             Panel header = AddSection(layout, 0, new Panel());
-            Place(header, Ui.Label("文件转换", Ui.Title), 0, 0, 240, 36);
+            Ui.Header(Place(header, Ui.Label("文件转换"), 0, 0, 240, 40), Symbol.Convert);
             configure = Place(header, Ui.Button("转换工具"), 0, 1, 102, 36, true);
             configure.Click += delegate { ConfigureTools(); };
 
             dropZone = AddSection(layout, 1, Ui.Card());
             dropZone.BackColor = Ui.Soft;
-            Label dropTitle = Place(dropZone, Ui.Label("把文件拖到这里", Ui.Heading), 16, 10, 260, 26);
-            Label extensions = Place(dropZone, Ui.Label("文档、PDF、图片和音视频", Ui.Small, Ui.Muted), 16, 39, 300, 22);
-            add = Place(dropZone, Ui.Button("选择文件…"), 14, 18, 115, 38, true);
+            Label dropTitle = Place(dropZone, Ui.Label("拖入文件", Ui.Heading, Ui.Deep), 18, 10, 260, 26);
+            Label extensions = Place(dropZone, Ui.Label("文档、PDF、图片和音视频", Ui.Small, Ui.Muted), 18, 40, 300, 22);
+            add = Place(dropZone, Ui.Button("选择文件…"), 18, 18, 115, 38, true);
             add.Click += delegate { BrowseFiles(); };
 
             Panel queue = AddSection(layout, 2, new Panel());
-            count = Place(queue, Ui.Label("转换队列", Ui.Heading), 0, 10, 270, 30);
-            remove = Place(queue, Ui.Button("移除所选"), 0, 4, 102, 33, true);
+            count = Place(queue, Ui.Label("转换队列", Ui.Heading), 0, 12, 190, 30);
+            requeue = Place(queue, Ui.Button("再转所选"), 226, 8, 102, 33, true);
+            requeue.Click += delegate { RequeueSelected(); };
+            clearCompleted = Place(queue, Ui.Button("移出已完成"), 111, 8, 106, 33, true);
+            clearCompleted.Click += delegate { RemoveSelected(true); };
+            remove = Place(queue, Ui.Button("移除所选"), 0, 8, 102, 33, true);
             remove.Click += delegate { RemoveSelected(); };
 
             files.View = View.Details;
@@ -112,6 +116,7 @@ namespace NaiwaCompanion
             empty = Ui.Label("还没有要转换的文件", Ui.Body, Ui.Muted);
             empty.AutoSize = false;
             empty.Dock = DockStyle.Fill;
+            empty.ForeColor = Ui.Muted;
             empty.TextAlign = ContentAlignment.MiddleCenter;
             queueSurface.Controls.Add(empty);
             files.SizeChanged += delegate { ResizeColumns(); };
@@ -120,14 +125,14 @@ namespace NaiwaCompanion
             files.KeyDown += FilesKeyDown;
 
             Panel options = AddSection(layout, 5, Ui.Card());
-            Place(options, Ui.Label("转成"), 12, 10, 74, 25);
+            Place(options, Ui.Label("转成", Ui.Caption), 16, 13, 74, 25);
             formats.DropDownStyle = ComboBoxStyle.DropDownList;
             formats.AccessibleName = "目标格式";
             Place(options, formats, 87, 8, 185, 30);
             scope = Place(options, Ui.Label("", Ui.Small, Ui.Muted), 287, 11, 310, 23, stretch: true);
             formats.SelectedIndexChanged += delegate { ApplyFormat(); };
 
-            Place(options, Ui.Label("预设"), 12, 49, 74, 25);
+            Place(options, Ui.Label("预设", Ui.Caption), 16, 51, 74, 25);
             presets.DropDownStyle = ComboBoxStyle.DropDownList;
             presets.DropDownWidth = U(310);
             presets.AccessibleName = "转换预设";
@@ -143,13 +148,13 @@ namespace NaiwaCompanion
             presets.SelectedIndexChanged += delegate { UpdatePresetActions(); };
             ReloadPresets(null);
 
-            Place(options, Ui.Label("保存到"), 12, 89, 74, 25);
+            Place(options, Ui.Label("保存到", Ui.Caption), 16, 91, 74, 25);
             destination.Text = StoragePaths.Current.ConversionDirectory;
             destination.AccessibleName = "转换输出文件夹";
             Place(options, destination, 87, 86, 475, 30, stretch: true, rightInset: 120);
             chooseDirectory = Place(options, Ui.Button("浏览…"), 12, 83, 98, 35, true);
             chooseDirectory.Click += delegate { BrowseFolder(); };
-            note = Place(options, Ui.Label("", Ui.Small, Ui.Muted), 12, 122, 640, 39, stretch: true, rightInset: 12);
+            note = Place(options, Ui.Label("", Ui.Small, Ui.Muted), 16, 126, 640, 39, stretch: true, rightInset: 12);
             note.AccessibleName = "转换说明";
 
             Panel footer = AddSection(layout, 6, new Panel());
@@ -401,8 +406,12 @@ namespace NaiwaCompanion
             empty.Visible = !hasFiles;
             count.Text = hasFiles ? "转换队列  ·  " + files.Items.Count + " 项" : "转换队列";
             remove.Enabled = !running && files.SelectedItems.Count > 0;
-            reveal.Enabled = ResultEntry() != null;
+            bool hasResult = ResultEntry() != null;
+            reveal.Enabled = hasResult;
             List<ListViewItem> pending = PendingRows();
+            clearCompleted.Visible = requeue.Visible = pending.Count != files.Items.Count;
+            clearCompleted.Enabled = !running;
+            requeue.Enabled = !running && files.SelectedItems.Count > 0 && hasResult;
             int ready = pending.FindAll(delegate(ListViewItem row) { return ((Entry)row.Tag).Blocker.Length == 0; }).Count;
             start.Enabled = !running && ready > 0;
             start.Text = ready > 0 && ready < pending.Count ? "转换可用项" : "开始转换";
@@ -584,17 +593,37 @@ namespace NaiwaCompanion
             }
         }
 
-        private void RemoveSelected()
+        private void RequeueSelected()
+        {
+            if (running) return;
+            int reset = 0;
+            var availability = new Dictionary<string, string>();
+            foreach (ListViewItem row in files.SelectedItems)
+            {
+                Entry entry = (Entry)row.Tag;
+                if (entry.Output == null) continue;
+                entry.Output = null;
+                entry.Warning = "";
+                entry.ManualFormat = false;
+                AssignFormat(row, entry.Format, Availability(entry, entry.Format, availability));
+                reset++;
+            }
+            UpdateSelection();
+            SetSummary(reset + " 项回到待转换，可重新选格式。原结果已保留。", false);
+        }
+
+        private void RemoveSelected(bool completedOnly = false)
         {
             if (running) return;
             updatingQueue = true;
             try
             {
                 for (int i = files.Items.Count - 1; i >= 0; i--)
-                    if (files.Items[i].Selected) files.Items.RemoveAt(i);
+                    if (completedOnly ? ((Entry)files.Items[i].Tag).Output != null : files.Items[i].Selected)
+                        files.Items.RemoveAt(i);
             }
             finally { updatingQueue = false; }
-            SetSummary("已移出队列，磁盘上的文件仍保留。", false);
+            SetSummary(completedOnly ? "已完成项目已移出队列，结果文件保留。" : "已移出队列，磁盘上的文件仍保留。", false);
             UpdateSelection();
         }
 
@@ -605,7 +634,12 @@ namespace NaiwaCompanion
             Color color = Ui.Accent;
             if (state == null)
             {
-                if (entry.Output != null) { state = "已完成"; detail = Path.GetFileName(entry.Output); }
+                if (entry.Output != null)
+                {
+                    state = entry.Warning.Length == 0 ? "已完成" : "需核对";
+                    detail = entry.Warning.Length == 0 ? Path.GetFileName(entry.Output) : entry.Warning;
+                    if (entry.Warning.Length != 0) color = Ui.Error;
+                }
                 else if (entry.Blocker.Length > 0) { state = "缺少工具"; detail = entry.Blocker; color = Ui.Error; }
                 else if (entry.Cancelled) { state = "已取消"; detail = entry.Error; color = Ui.Muted; }
                 else if (entry.Error.Length > 0) { state = "未完成"; detail = entry.Error; color = Ui.Error; }
@@ -616,7 +650,8 @@ namespace NaiwaCompanion
             row.SubItems[2].Text = state;
             row.SubItems[2].ForeColor = color;
             row.SubItems[3].Text = detail;
-            row.ToolTipText = entry.Source + (detail.Length == 0 ? "" : Environment.NewLine + (entry.Output ?? detail));
+            row.ToolTipText = entry.Source + (detail.Length == 0 ? "" : Environment.NewLine + (entry.Output ?? detail)) +
+                (entry.Warning.Length == 0 ? "" : Environment.NewLine + entry.Warning);
         }
 
         private async Task StartConversion()
@@ -642,7 +677,7 @@ namespace NaiwaCompanion
             cancellation = new CancellationTokenSource();
             CancellationToken token = cancellation.Token;
             ConverterTools currentTools = tools.Value;
-            int completed = 0, failed = 0, index = 0;
+            int completed = 0, failed = 0, warnings = 0, index = 0;
             SetBusy(true);
             progress.Maximum = ready.Count;
             progress.Value = 0;
@@ -672,6 +707,8 @@ namespace NaiwaCompanion
                     entry.Output = result.Success ? result.Output : null;
                     entry.Cancelled = !result.Success && token.IsCancellationRequested;
                     entry.Error = result.Error ?? "";
+                    entry.Warning = result.Success ? result.Warning ?? "" : "";
+                    if (entry.Warning.Length > 0) warnings++;
                     if (result.Success) completed++;
                     else if (!entry.Cancelled) failed++;
                     PaintRow(row);
@@ -679,6 +716,7 @@ namespace NaiwaCompanion
                 }
 
                 List<string> parts = new List<string> { "本批完成 " + completed + " 项" };
+                if (warnings > 0) parts.Add(warnings + " 项需核对字体");
                 if (failed > 0) parts.Add(failed + " 项未完成");
                 if (token.IsCancellationRequested) parts.Add("其余已取消");
                 if (blocked > 0) parts.Add(blocked + " 项缺少工具");
@@ -791,7 +829,7 @@ namespace NaiwaCompanion
             })
             {
                 Ui.Setup(dialog, false);
-                Place(dialog, Ui.Label("转换工具", Ui.Title), 22, 13, 250, 38);
+                Ui.Header(Place(dialog, Ui.Label("转换工具"), 22, 10, 250, 40), Symbol.Tools);
                 Place(dialog, Ui.Label("办公文档使用本机的 Word、Excel 或 PowerPoint。", Ui.Small, Ui.Muted), 22, 53, 500, 28);
 
                 Place(dialog, Ui.Label("FFmpeg · 音视频与 WebP", Ui.Heading), 22, 91, 237, 26);
@@ -828,6 +866,7 @@ namespace NaiwaCompanion
                     info.ForeColor = Ui.Error;
                     info.Text = error.Length > 0 ? error : tools.Error;
                 };
+                Ui.FitDialogToWorkingArea(dialog);
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
             }
             Dictionary<string, string> availability = new Dictionary<string, string>();

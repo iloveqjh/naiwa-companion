@@ -72,7 +72,7 @@ namespace NaiwaCompanion
     internal sealed class SpeechBubble : Form
     {
         private readonly Label body = new Label(), heading = new Label();
-        private readonly Button close = new Button(), tasks = new Button(), snooze = new Button();
+        private readonly Button close = new ActionButton(), tasks = new ActionButton(), snooze = new ActionButton();
         private readonly Timer fade = new Timer();
         private readonly System.Diagnostics.Stopwatch lifetime = new System.Diagnostics.Stopwatch();
         private readonly float scale;
@@ -211,11 +211,11 @@ namespace NaiwaCompanion
             if (suppressed || focusQuiet || Settings.Value.IsQuiet(DateTime.Now, utc)) return;
             if (interaction != null && !busy && now >= interactionAt)
             { Say(interaction, false, pet, topMost); interaction = null; lastAuto = now; nextIdle = now + IdleDelay(); return; }
-            if (busy || editing) { nextIdle = now + IdleDelay(); return; }
+            if (busy || editing) { if (now >= nextIdle) nextIdle = now + IdleDelay(); return; }
             if (now < resumeAfter || now - lastAuto < 60 || (Bubble != null && Bubble.Visible)) return;
             SpeechOptions s = Settings.Value;
             bool fixedDue = s.ReminderMinutes == -1 && utc >= resumeSnooze && DateTime.Now.TimeOfDay >= TimeSpan.Parse(s.Daily) && dailyDate != DateTime.Today;
-            if (todos.PendingCount > 0 && ((s.ReminderMinutes > 0 && now >= nextReminder) || fixedDue))
+            if (((s.ReminderMinutes > 0 && now >= nextReminder) || fixedDue) && todos.PendingCount > 0)
             { Report(pet, topMost); lastAuto = now; dailyDate = DateTime.Today; nextReminder = now + Math.Max(1, s.ReminderMinutes) * 60; }
             else if (s.Idle > 0 && now >= nextIdle) { Say(lines.Idle(s.Flavor), false, pet, topMost); lastAuto = now; nextIdle = now + IdleDelay(); }
         }
@@ -227,7 +227,7 @@ namespace NaiwaCompanion
             {
                 List<TodoItem> items = todos.Items.FindAll(delegate(TodoItem t) { return !t.Completed; });
                 text = items.Count == 0 ? "现在没有待完成事项。\n本蛙负责继续可爱。" : "还有 " + items.Count + " 件小事：";
-                for (int i = 0; i < Math.Min(3, items.Count); i++) { string title = items[i].Text; if (title.Length > 18) title = title.Substring(0, 18) + "…"; text += "\n" + (i + 1) + ". " + title; }
+                for (int i = 0; i < Math.Min(3, items.Count); i++) { string title = items[i].Text; title = ShortText.Limit(title, 18, "…"); text += "\n" + (i + 1) + ". " + title; }
                 if (items.Count > 3) text += "\n还有 " + (items.Count - 3) + " 件，打开待办查看。";
             }
             Say(text, true, pet, topMost);
@@ -241,7 +241,7 @@ namespace NaiwaCompanion
             if (Bubble != null && Bubble.Visible && Bubble.IsSummary && kind != "add" && kind != "complete") { Report(pet, topMost); return; }
             if (!Settings.Value.TaskFeedback || suppressed || Settings.Value.IsQuiet(DateTime.Now, DateTime.UtcNow)) return;
             if (kind == "complete") Say((todos.PendingCount == 0 ? lines.Pick("all_done") : lines.Pick("task_done") + "\n还剩 " + todos.PendingCount + " 件待完成。"), false, pet, topMost);
-            else if (kind == "add") Say("收到！还有 " + todos.PendingCount + " 件待完成。\n刚记下：" + (text.Length > 28 ? text.Substring(0, 28) + "…" : text), true, pet, topMost);
+            else if (kind == "add") Say("收到！还有 " + todos.PendingCount + " 件待完成。\n刚记下：" + ShortText.Limit(text, 28, "…"), true, pet, topMost);
         }
         private void Say(string text, bool summary, Rectangle pet, bool topMost)
         {
@@ -257,15 +257,17 @@ namespace NaiwaCompanion
 
     internal sealed class SpeechSettingsForm : UtilityForm
     {
-        internal SpeechSettingsForm(SpeechController speech, Action changed) : base("奶蛙 · 说话设置", 428, 476)
+        internal SpeechSettingsForm(SpeechController speech, Action changed) : base("奶蛙 · 说话设置", 428, 492)
         {
-            Font = Ui.Body; BackColor = Ui.Background; ForeColor = Ui.Text;
             SpeechOptions value = speech.Settings.Copy();
-            LabelAt("说话设置", 22, 16, 310, 38).Font = Ui.Title;
+            Ui.Header(LabelAt("说话设置", 22, 12, 310, 40), Symbol.Chat);
             CheckBox interaction = new CheckBox { Text = "互动后说一句", Checked = value.Interactions };
-            interaction.SetBounds(U(22), U(62), U(370), U(28)); Controls.Add(interaction);
+            Panel feedbackCard = Ui.Card();
+            feedbackCard.SetBounds(U(22), U(60), U(384), U(68));
+            Controls.Add(feedbackCard);
+            interaction.SetBounds(U(14), U(6), U(354), U(28)); feedbackCard.Controls.Add(interaction);
             CheckBox feedback = new CheckBox { Text = "添加和完成待办时回应", Checked = value.TaskFeedback };
-            feedback.SetBounds(U(22), U(94), U(370), U(28)); Controls.Add(feedback);
+            feedback.SetBounds(U(14), U(34), U(354), U(28)); feedbackCard.Controls.Add(feedback);
             ComboBox idle = Choice("闲聊频率", 137, new string[] { "关闭", "8–15 分钟", "4–8 分钟", "2–4 分钟" }, value.Idle);
             int[] minutes = { 0, 15, 30, 60, -1 };
             ComboBox reminder = Choice("待办提醒", 177, new string[] { "仅手动", "每 15 分钟", "每 30 分钟", "每 60 分钟", "每天固定时间" }, Array.IndexOf(minutes, value.ReminderMinutes));
@@ -288,12 +290,12 @@ namespace NaiwaCompanion
             start.Enabled = end.Enabled = quiet.Checked;
             Label status = LabelAt(speech.Settings.Notice, 22, 394, 384, 27);
             status.ForeColor = Ui.Error; status.AutoEllipsis = true; status.AccessibleName = "说话设置保存状态";
-            Button save = new Button { Enabled = !speech.Settings.ReadOnly };
+            Button save = new ActionButton { Enabled = !speech.Settings.ReadOnly };
             Ui.StyleButton(save, "保存设置", true);
-            save.SetBounds(U(282), U(424), U(124), U(36)); Controls.Add(save);
-            Button cancel = new Button();
+            save.SetBounds(U(282), U(434), U(124), U(36)); Controls.Add(save);
+            Button cancel = new ActionButton();
             Ui.StyleButton(cancel, "取消", false);
-            cancel.SetBounds(U(182), U(424), U(88), U(36)); Controls.Add(cancel);
+            cancel.SetBounds(U(182), U(434), U(88), U(36)); Controls.Add(cancel);
             cancel.Click += delegate { Close(); };
             CancelButton = cancel;
             AcceptButton = save;

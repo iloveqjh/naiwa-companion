@@ -1,7 +1,8 @@
 ﻿param(
     [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [string]$BuildDirectory = (Join-Path $PSScriptRoot '..\dist'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist\release')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist\release'),
+    [switch]$UpdateManifest
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -27,7 +28,7 @@ $files = [ordered]@{
 }
 foreach ($doc in @('使用指南', '文件口袋', '桌面小待办', '说话收藏与转换', '专注计时', '转换工具配置',
                   '格式支持与验证', '主题与动作', '主题修订记录', '素材来源', '个人迁移与主题恢复',
-                  '开发指南', '验证记录', "$Version 开发日志")) {
+                  '开发指南', '验证记录', '1.8.0 开发日志', 'releases/v1.8.0', "$Version 开发日志")) {
     $files["docs/$doc.md"] = (Join-Path $root "docs\$doc.md")
 }
 $releaseNotes = "docs/releases/v$Version.md"
@@ -35,7 +36,8 @@ $files[$releaseNotes] = (Join-Path $root $releaseNotes)
 foreach ($example in @('storage.example.json', 'reference-theme-revision.json', 'personal-theme-reference.json')) {
     $files["examples/$example"] = (Join-Path $root "examples\$example")
 }
-foreach ($image in @("v$Version-presets.png", "v$Version-focus.png", 'v1.7.1-switch.png')) {
+foreach ($image in @("v$Version-converter.png", "v$Version-focus.png", "v$Version-todo.png", "v$Version-pocket.png",
+                     "v$Version-settings.png", "v$Version-snippets.png", "v$Version-presets.png", 'v1.8.0-presets.png', 'v1.7.1-switch.png')) {
     $files["docs/images/$image"] = (Join-Path $root "docs\images\$image")
 }
 
@@ -66,4 +68,15 @@ finally {
 $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
 $sum = Join-Path $output 'SHA256SUMS.txt'
 [IO.File]::WriteAllText($sum, "$hash  $name`n", [Text.UTF8Encoding]::new($false))
-[pscustomobject]@{ Package = $target; SHA256 = $hash; ExecutableSHA256 = (Get-FileHash -LiteralPath $exe).Hash; FileCount = $files.Count }
+$exeHash = (Get-FileHash -LiteralPath $exe).Hash
+if ($UpdateManifest) {
+    $manifestPath = Join-Path $root 'release.json'
+    $manifest = Get-Content -LiteralPath $manifestPath -Encoding UTF8 -Raw | ConvertFrom-Json
+    $manifest.version = $Version
+    $manifest.downloadUrl = "https://github.com/iloveqjh/naiwa-companion/releases/download/v$Version/$name"
+    $manifest.sha256 = $hash
+    $manifest.executableSha256 = $exeHash
+    [IO.File]::WriteAllText($manifestPath, (($manifest | ConvertTo-Json) + [char]10), [Text.UTF8Encoding]::new($false))
+    [IO.File]::Copy($sum, (Join-Path $root 'SHA256SUMS.txt'), $true)
+}
+[pscustomobject]@{ Package = $target; SHA256 = $hash; ExecutableSHA256 = $exeHash; FileCount = $files.Count }

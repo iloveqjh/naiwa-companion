@@ -40,6 +40,13 @@ namespace NaiwaCompanion
             bool added = false;
             PocketReceipt changed = store.Stash(new string[] { folder }, CancellationToken.None, delegate { if (!added) { added = true; File.WriteAllText(Path.Combine(folder, "new-during-copy.txt"), "added"); } });
             check(changed.Errors.Count == 1 && changed.Saved.Count == 0 && File.Exists(Path.Combine(folder, "new-during-copy.txt")), "a changing source tree is reported instead of silently omitting new files");
+            int step = 0;
+            PocketReceipt edited = store.Stash(new string[] { folder }, CancellationToken.None, delegate
+            {
+                if (++step == 2) File.AppendAllText(Path.Combine(folder, "空文件.bin"), "updated");
+            });
+            check(edited.Errors.Count == 1 && edited.Saved.Count == 0 && Directory.GetDirectories(destination, PocketStore.PendingPrefix + "*").Length == 0,
+                "changing an existing file during a folder copy rejects the whole folder and removes staging");
             string locked = Path.Combine(source, "被占用.bin"); File.WriteAllText(locked, "locked");
             using (FileStream held = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
@@ -153,6 +160,7 @@ namespace NaiwaCompanion
                 check(listing.Items[0].Text == Path.GetFileName(older) && listing.Items[0].SubItems[4].Text == "已置顶"
                     && listing.SelectedItems.Count == 1 && Conversion.Hash(older) == oldHash,
                     "pin changes the order and state column without moving or changing the file");
+                Find<Label>(panel, item => item.AccessibleName == "文件口袋位置").Text = @"D:\奶蛙\文件口袋";
                 Snapshot(panel, Path.Combine(output, "pocket-search.png"));
 
                 panel.SuspendForFullscreen(true);

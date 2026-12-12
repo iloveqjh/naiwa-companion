@@ -38,7 +38,7 @@ namespace NaiwaCompanion
         internal string LastKind = "change", LastText = "";
         internal TodoDocument View { get { return data; } }
         internal List<TodoItem> Items { get { return Copy(data.Items); } }
-        internal int PendingCount { get { return data.Items.FindAll(delegate(TodoItem t) { return !t.Completed; }).Count; } }
+        internal int PendingCount { get { int count = 0; foreach (TodoItem task in data.Items) if (!task.Completed) count++; return count; } }
         internal bool CanUndo { get { return undo != null && !ReadOnly; } }
         internal static string DefaultPath { get { return Path.Combine(Preferences.DirectoryPath, "todos.json"); } }
 
@@ -72,10 +72,10 @@ namespace NaiwaCompanion
             string json = File.ReadAllText(path, Encoding.UTF8);
             JavaScriptSerializer serializer = new JavaScriptSerializer();
             Dictionary<string, object> shape = serializer.DeserializeObject(json) as Dictionary<string, object>;
+            if (shape != null && shape.ContainsKey("Version") && Convert.ToInt32(shape["Version"]) > 1) throw new NotSupportedException();
             if (shape == null || !shape.ContainsKey("Version") || !shape.ContainsKey("Items"))
                 throw new InvalidDataException("待办文件缺少必要字段。");
             TodoDocument loaded = serializer.Deserialize<TodoDocument>(json);
-            if (loaded != null && loaded.Version > 1) throw new NotSupportedException("待办文件版本较新。");
             if (loaded == null || loaded.Version != 1 || loaded.Items == null || loaded.Items.Count > ItemLimit)
                 throw new InvalidDataException("待办文件格式无法识别。");
             HashSet<string> ids = new HashSet<string>();
@@ -101,12 +101,8 @@ namespace NaiwaCompanion
                 if (file != null)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file)));
-                    string temporary = file + ".tmp";
                     byte[] bytes = new UTF8Encoding(false).GetBytes(new JavaScriptSerializer().Serialize(next));
-                    using (FileStream stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-                    { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
-                    if (File.Exists(file)) File.Replace(temporary, file, recovered ? null : file + ".bak");
-                    else File.Move(temporary, file);
+                    AtomicFile.Write(file, bytes, recovered);
                     recovered = false;
                 }
                 data = next; return true;
@@ -169,7 +165,9 @@ namespace NaiwaCompanion
         }
         internal bool SaveView(bool open, bool expanded, Point location)
         {
-            TodoDocument next = WithItems(Items);
+            if (!ReadOnly && !recovered && data.PanelOpen == open && data.CompletedExpanded == expanded &&
+                data.X == location.X && data.Y == location.Y) return true;
+            TodoDocument next = WithItems(data.Items);
             next.PanelOpen = open; next.CompletedExpanded = expanded; next.X = location.X; next.Y = location.Y;
             return Persist(next);
         }

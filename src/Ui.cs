@@ -5,21 +5,21 @@ using System.Windows.Forms;
 
 namespace NaiwaCompanion
 {
-    internal static class Ui
+    internal static partial class Ui
     {
         internal static readonly Color Surface = Color.White;
-        internal static readonly Color Background = Color.FromArgb(245, 247, 243);
-        internal static readonly Color Text = Color.FromArgb(32, 45, 39);
-        internal static readonly Color Muted = Color.FromArgb(86, 101, 93);
-        internal static readonly Color Border = Color.FromArgb(218, 228, 219);
-        internal static readonly Color Accent = Color.FromArgb(35, 99, 69);
-        internal static readonly Color Soft = Color.FromArgb(232, 242, 235);
+        internal static readonly Color Background = Color.FromArgb(245, 248, 246);
+        internal static readonly Color Text = Color.FromArgb(26, 45, 40);
+        internal static readonly Color Muted = Color.FromArgb(87, 107, 99);
+        internal static readonly Color Border = Color.FromArgb(210, 224, 218);
+        internal static readonly Color Accent = Color.FromArgb(17, 105, 80);
+        internal static readonly Color Soft = Color.FromArgb(226, 243, 235);
         internal static readonly Color Error = Color.FromArgb(162, 50, 54);
 
         internal static readonly Font Body = new Font("Microsoft YaHei UI", 10);
         internal static readonly Font Small = new Font("Microsoft YaHei UI", 9);
         internal static readonly Font Heading = new Font("Microsoft YaHei UI", 12, FontStyle.Bold);
-        internal static readonly Font Title = new Font("Microsoft YaHei UI", 20, FontStyle.Bold);
+        internal static readonly Font Title = new Font("Microsoft YaHei UI", 18, FontStyle.Bold);
 
         internal static void Setup(Form form, bool autoScale = true)
         {
@@ -28,6 +28,7 @@ namespace NaiwaCompanion
                 form.AutoScaleDimensions = new SizeF(96, 96);
                 form.AutoScaleMode = AutoScaleMode.Dpi;
             }
+            form.ShowIcon = false;
             form.Font = Body;
             form.BackColor = Background;
             form.ForeColor = Text;
@@ -35,7 +36,7 @@ namespace NaiwaCompanion
 
         internal static Button Button(string text, bool primary = false)
         {
-            Button button = new Button
+            Button button = new ActionButton
             {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -55,16 +56,9 @@ namespace NaiwaCompanion
             button.Cursor = Cursors.Hand;
             button.BackColor = primary ? Accent : Surface;
             button.ForeColor = primary ? Color.White : Accent;
-            button.FlatAppearance.BorderSize = primary ? 0 : 1;
-            button.FlatAppearance.BorderColor = Border;
-            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(29, 85, 60) : Soft;
-            button.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(22, 73, 49) : Border;
-            if (!button.Enabled) button.BackColor = Background;
-            button.EnabledChanged += delegate
-            {
-                Color background = primary ? Accent : Surface;
-                button.BackColor = button.Enabled ? background : Background;
-            };
+            button.FlatAppearance.BorderSize = 0;
+            ActionButton custom = button as ActionButton;
+            if (custom != null) custom.Primary = primary;
         }
 
         internal static Label Label(string text, Font font = null, Color? color = null)
@@ -88,11 +82,12 @@ namespace NaiwaCompanion
             list.BorderStyle = BorderStyle.None;
             list.FullRowSelect = true;
             list.HideSelection = false;
+            FormatRows(list);
         }
 
         internal static Panel Card()
         {
-            return new Panel { BackColor = Surface };
+            return new SurfacePanel { BackColor = Surface };
         }
 
         internal static void FitDialogToWorkingArea(Form form)

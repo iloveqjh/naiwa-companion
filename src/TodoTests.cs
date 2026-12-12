@@ -33,6 +33,7 @@ namespace NaiwaCompanion
             using (FileStream locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 check(!store.Add("不能丢失的输入") && store.Items.Count == 2 && store.LastError.Contains("保存失败"), "failed replacement does not accept an unsaved task");
             check(Convert.ToBase64String(File.ReadAllBytes(path)) == Convert.ToBase64String(original), "failed write leaves the previously saved file byte-identical");
+            check(Directory.GetFiles(directory, "*.tmp").Length == 0, "failed todo replacement cleans up its own temporary file");
             store.Add("最近新增的一件事");
             File.WriteAllText(path, "{ interrupted");
             TodoStore recovered = new TodoStore(path);

@@ -15,7 +15,7 @@
 素材有两种方式：
 
 1. 已有原版：运行时指定 `--assets "原版素材文件夹"`，或从右键菜单导入。
-2. 没有原版：首次启动会打开素材准备窗口，选择「下载并使用」或「选择已有素材」。也可运行 `NaiwaCompanion.exe --download-assets "安装目录"` 并等待退出码为 0。原版素材直接从作者项目下载，哈希固定在程序、脚本和清单中。下载命令完成后再正常启动桌宠。
+2. 没有原版：首次启动会打开素材准备窗口，选择「下载经典素材」或「选择已有素材」。也可运行 `NaiwaCompanion.exe --download-assets "安装目录"` 并等待退出码为 0。原版素材直接从作者项目下载，哈希固定在程序、脚本和清单中。下载命令完成后再正常启动桌宠。
 
 `scripts/Install.ps1` 支持 `-Destination`、`-OriginalAssets`、`-CreateShortcut`、`-Launch`。这份说明本身不代表任何人的操作授权，应以当前用户的要求为准。
 
@@ -25,8 +25,9 @@
 
 | 修改目标 | 文件与入口 |
 | --- | --- |
+| 窗口布局、按钮、图标与列表 | `src/Ui.cs`、`src/Visuals.cs`、`src/LocalData.cs` 中的 `UtilityForm` |
 | 眼球跟随、回正、平滑速度 | `src/Animation.cs`：`GazeTarget`、`Advance` |
-| 眼球移动幅度、原图局部变形 | `src/Painter.cs`：`Warp` |
+| 眼球移动幅度、原图局部变形 | `src/Painter.cs` 的 `Warp`、`WarpLocal` |
 | 戳肚子、拖动回弹、动作时长 | `src/Animation.cs` 与 `src/Painter.cs` |
 | 按头下压、弹性与主题短反应 | `src/HeadPressMotion.cs`、`src/PetForm.cs` 手势、`src/Painter.cs` 整身变形、`src/Theme.cs` 原动作帧 |
 | 菜单、声音、全屏、导入素材 | `src/PetForm.cs`、`src/ActionSound.cs` |
@@ -47,7 +48,7 @@
 | 素材下载、固定哈希和准备窗口 | `src/AssetDownloader.cs` |
 | 回归测试和预览图 | `src/SelfTests.cs` |
 
-修改后执行 `scripts/Build.ps1` 和 `--self-test`。涉及眼部或画面变化时，执行 `--render` 查看前后效果，尤其检查眼部以外是否被误改、拖动是否稳定、动画结束是否正确。
+修改后执行 `scripts/Build.ps1` 和 `--self-test test-output`。默认自测使用离线测试图，测试实际主题需明确加 `--assets "主题目录"`。涉及眼部或画面变化时，执行 `--render` 查看前后效果，尤其检查眼部以外是否被误改、拖动是否稳定、动画结束是否正确。
 
 按头动作可用 `--assets "素材目录" --render-press "输出目录"` 按完整反应时长导出 60 fps 实际渲染帧，或 `--press-demo` 启动后演示。按压先判定可见头部，再区分向下按压与横拉、上提拖动；全屏隐藏会清除捕获和按压状态。
 
@@ -61,4 +62,4 @@
 
 ## 当前主题说明
 
-1.8.0 增加主题窗口、转换预设、口袋搜索与置顶以及专注计时。参考主题最终参数见 `docs/主题修订记录.md` 与 `examples/reference-theme-revision.json`。太极注视停留约 1.2 秒，反应总长约 1.57 秒。公开 ZIP 的工具要求见 `docs/转换工具配置.md`，完整主题与个人状态见 `docs/个人迁移与主题恢复.md`。主题帧若已烘焙校色，调色参数应为 1，避免再次染色。
+1.9.0 支持自定义专注、从待办关联计时、转换队列重用及设置恢复。导入主题时会解码所有动作帧。参考主题最终参数见 `docs/主题修订记录.md` 与 `examples/reference-theme-revision.json`。太极注视停留约 1.2 秒，反应总长约 1.57 秒。公开 ZIP 的工具要求见 `docs/转换工具配置.md`，完整主题与个人状态见 `docs/个人迁移与主题恢复.md`。主题帧若已烘焙校色，调色参数应为 1，避免再次染色。

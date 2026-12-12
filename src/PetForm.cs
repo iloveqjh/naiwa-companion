@@ -16,6 +16,7 @@ namespace NaiwaCompanion
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Timer timer = new Timer();
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
+        private const string TrayHint = "奶蛙陪伴 · 双击召回 / 右键设置";
         private readonly NotifyIcon tray = new NotifyIcon();
         internal readonly TodoStore Todos;
         internal TodoForm TodoPanel { get; private set; }
@@ -56,7 +57,11 @@ namespace NaiwaCompanion
                 Speech = new SpeechController(Todos, Path.Combine(Preferences.DirectoryPath, "speech.json"));
                 Speech.OpenTasks += delegate { ShowTodos(true); };
                 Todos.Changed += delegate { Speech.TaskChanged(Todos.LastKind, Todos.LastText, SpeakerBounds(), prefs.AlwaysOnTop); };
-                focus.Changed += delegate { Speech.SetFocusQuiet(focus.Quiet, Now); };
+                focus.Changed += delegate
+                {
+                    Speech.SetFocusQuiet(focus.Quiet, Now);
+                    tray.Text = focus.Active ? "奶蛙陪伴 · " + focus.Summary : TrayHint;
+                };
                 focus.Completed += FocusCompleted;
             }
             Animation.Head.ReactionDuration = theme.ReactionDuration;
@@ -78,13 +83,23 @@ namespace NaiwaCompanion
                 if (e.Data.GetDataPresent(DataFormats.FileDrop)) ReceiveFiles((string[])e.Data.GetData(DataFormats.FileDrop));
             };
             Crawl.Reset(Location);
-            menu.Font = new Font("Microsoft YaHei UI", 10);
+            menu.Font = Ui.Body;
+            if (!SystemInformation.HighContrast)
+            {
+                menu.ForeColor = Ui.Text;
+                menu.Renderer = new ToolStripProfessionalRenderer(new MenuColors()) { RoundedEdges = false };
+            }
             RefreshIcon();
             Icon = petIcon; LoadAudio(); BuildMenu();
-            tray.Icon = petIcon; tray.Text = "奶蛙陪伴 · 双击笑 / 拖动 / 右键设置"; tray.ContextMenuStrip = menu;
+            tray.Icon = petIcon; tray.Text = TrayHint; tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { Home(); if (!hidden) { Show(); Render(true); } Save(); };
             timer.Interval = 16; timer.Tick += delegate { Tick(); };
             Shown += delegate { ready = true; tray.Visible = !prefs.Ephemeral; Render(true); timer.Start(); if (theme.Recorded && prefs.RepeatAction && !theme.CanCrawl) repeatAt = Now + .6; if (!prefs.Ephemeral && Todos.View.PanelOpen) ShowTodos(false); };
+            Shown += delegate
+            {
+                if (!prefs.Ephemeral && prefs.Notice.Length > 0)
+                    tray.ShowBalloonTip(6000, "奶蛙设置", prefs.Notice, ToolTipIcon.Warning);
+            };
             menu.Opening += delegate { menuOpen = true; BuildMenu(); };
             menu.Closed += delegate { menuOpen = false; };
         }
@@ -131,7 +146,7 @@ namespace NaiwaCompanion
             if (m.Msg == 0x7E && ready) { Location = Clamp(Location, Size); Crawl.Reset(Location); Render(true); Save(); }
         }
         internal bool Hit(Point p)
-        { return alphaPixels != null && p.X >= 0 && p.Y >= 0 && p.X < Width && p.Y < Height && alphaPixels[(p.Y * Width + p.X) * 4 + 3] > 28; }
+        { return alphaPixels != null && p.X >= 0 && p.Y >= 0 && p.X < Width && p.Y < Height && alphaPixels.Length == Width * Height * 4 && alphaPixels[(p.Y * Width + p.X) * 4 + 3] > 28; }
         internal bool HitHead(Point p)
         {
             if (!Hit(p) || Animation.Laughing || Animation.Resting || Animation.Dragging) return false;
@@ -224,7 +239,7 @@ namespace NaiwaCompanion
                 Speech.Tick(now, pointer.Held || menuOpen || Animation.Head.Active || Animation.Laughing || Animation.Dragging || Animation.DropAt >= 0 || Animation.PokeAt >= 0, editing, SpeakerBounds(), prefs.AlwaysOnTop);
             }
             // When the gaze settles, reduce idle wakeups. Playback still uses its own clock.
-            bool changingEyes = Math.Abs(Animation.GazeX - target.X) + Math.Abs(Animation.GazeY - target.Y) > .01;
+            bool changingEyes = !Animation.Resting && Math.Abs(Animation.GazeX - target.X) + Math.Abs(Animation.GazeY - target.Y) > .01;
             timer.Interval = Animation.Active || Animation.Crawling || changingEyes ? 16 : 80;
         }
         internal void SetHidden(bool value)
@@ -258,7 +273,7 @@ namespace NaiwaCompanion
             if (Animation.Head.Active || Animation.PokeAt >= 0 || Animation.DropAt >= 0 || Animation.StandAt >= 0 || Animation.Dragging || Math.Abs(Animation.Tilt) > .01) key += "/" + (int)(Now * 60);
             if (!force && key == lastFrame) return;
             using (Bitmap image = Painter.Render(theme, Animation, prefs.Size))
-            { alphaPixels = Painter.ReadPixels(image); Desktop.Present(Handle, image, Location); }
+            { alphaPixels = Painter.ReadPixels(image, alphaPixels); Desktop.Present(Handle, image, Location); }
             lastFrame = key;
         }
         private void LoadAudio()
@@ -278,6 +293,7 @@ namespace NaiwaCompanion
             if (theme.CanCrawl && theme.SelectedAction.id == theme.Manifest.locomotionAction)
             { if (hidden) return false; prefs.CrawlEnabled = true; Animation.Stop(Now); Animation.Crawling = true; Save(); Render(true); return true; }
             if (hidden || !Animation.StartLaugh(Now)) return false;
+            timer.Interval = 16;
             StopAudio(); repeatAt = -1;
             if (prefs.Sound && audio != null) audio.Play(); if (Speech != null) Speech.Interaction("laugh", Now); Render(true); return true;
         }
@@ -301,7 +317,12 @@ namespace NaiwaCompanion
             ToolStripItemCollection items = menu.Items;
             string todos = Todos.PendingCount == 0 ? "小待办…" : "小待办 · " + Todos.PendingCount + " 件待完成";
             Item(items, todos, delegate { ShowTodos(true); });
-            Item(items, focus.Active ? "专注计时 · " + (focus.IsBreak ? "休息" : "专注") + (focus.State == FocusState.Paused ? "已暂停" : "中") : "专注计时…", delegate { ShowFocus(); });
+            Item(items, focus.Active ? focus.Summary : "专注计时…", delegate { ShowFocus(); });
+            if (focus.Active)
+            {
+                if (focus.State == FocusState.Paused) Item(items, "继续计时", delegate { focus.Resume(); });
+                else Item(items, "暂停计时", delegate { focus.Pause(); });
+            }
             Item(items, "文件转换…", delegate { ShowConverter(); });
             Item(items, "文件口袋…", delegate { ShowPocket(); });
             Item(items, "文字收藏…", delegate { ShowSnippets(false); });
@@ -346,6 +367,7 @@ namespace NaiwaCompanion
             Item(items, "恢复待机", delegate
             {
                 if (theme.CanCrawl) { prefs.CrawlEnabled = false; Animation.Crawling = false; Save(); }
+                repeatAt = -1;
                 if (Animation.Resting) Animation.Stand(Now); else StopLaugh();
                 Render(true);
             });
@@ -389,20 +411,27 @@ namespace NaiwaCompanion
         internal void ShowTodos(bool activate)
         {
             if (TodoPanel == null || TodoPanel.IsDisposed)
+            {
                 TodoPanel = new TodoForm(Todos, prefs.AlwaysOnTop);
+                TodoPanel.FocusRequested += delegate(string id)
+                {
+                    if (hidden) return;
+                    ShowFocus();
+                    focusPanel.LinkTask(id);
+                };
+            }
             TodoPanel.OpenNear(Bounds, activate && !hidden);
             if (hidden) TodoPanel.SetSuspended(true);
         }
         internal void ShowFocus()
         {
-            if (hidden) return;
             if (focusPanel == null || focusPanel.IsDisposed) focusPanel = new FocusForm(focus, Todos);
-            focusPanel.Reveal(prefs.AlwaysOnTop);
+            focusPanel.Reveal(prefs.AlwaysOnTop, hidden);
         }
         internal void ShowSnippets(bool clipboard)
         {
             if (SnippetPanel == null || SnippetPanel.IsDisposed) SnippetPanel = new SnippetForm(new SnippetStore(prefs.Ephemeral ? null : Path.Combine(Preferences.DirectoryPath, "snippets.json")));
-            SnippetPanel.Reveal(prefs.AlwaysOnTop); if (clipboard) SnippetPanel.CaptureClipboard(); if (hidden) SnippetPanel.SuspendForFullscreen(true);
+            SnippetPanel.Reveal(prefs.AlwaysOnTop, hidden); if (clipboard) SnippetPanel.CaptureClipboard();
         }
         internal void ShowConverter()
         {
@@ -411,7 +440,7 @@ namespace NaiwaCompanion
                 ConversionPanel = new ConversionForm(prefs.Ephemeral);
                 ConversionPanel.Finished += delegate { if (Speech != null) Speech.UtilityMessage(ConversionPanel.CompletionMessage, SpeakerBounds(), prefs.AlwaysOnTop); };
             }
-            ConversionPanel.Reveal(prefs.AlwaysOnTop); if (hidden) ConversionPanel.SuspendForFullscreen(true);
+            ConversionPanel.Reveal(prefs.AlwaysOnTop, hidden);
         }
         private void FileDragOver(object sender, DragEventArgs e)
         {
@@ -439,12 +468,12 @@ namespace NaiwaCompanion
                 PocketPanel = new PocketForm(new PocketStore(pocketRoot, prefs.Ephemeral ? null : Preferences.DirectoryPath), ConvertFiles);
                 PocketPanel.Finished += delegate { if (Speech != null) Speech.UtilityMessage(PocketPanel.CompletionMessage, SpeakerBounds(), prefs.AlwaysOnTop); };
             }
-            PocketPanel.RefreshFiles(); PocketPanel.Reveal(prefs.AlwaysOnTop); if (hidden) PocketPanel.SuspendForFullscreen(true);
+            PocketPanel.Reveal(prefs.AlwaysOnTop, hidden);
         }
         private void ShowSpeechSettings()
         {
             if (speechPanel != null) speechPanel.Dispose();
-            speechPanel = new SpeechSettingsForm(Speech, delegate { Speech.Reset(Now); }); speechPanel.Reveal(prefs.AlwaysOnTop); if (hidden) speechPanel.SuspendForFullscreen(true);
+            speechPanel = new SpeechSettingsForm(Speech, delegate { Speech.Reset(Now); }); speechPanel.Reveal(prefs.AlwaysOnTop, hidden);
         }
         private Rectangle SpeakerBounds()
         {
@@ -495,12 +524,26 @@ namespace NaiwaCompanion
             Location = Clamp(new Point(screen.Right - Width - 24, screen.Bottom - Height), Size);
             Crawl.Reset(Location);
         }
-        private void Save() { prefs.X = Left; prefs.Y = Top; prefs.Save(); }
+        private void Save()
+        {
+            prefs.X = Left; prefs.Y = Top;
+            string previousError = prefs.Error;
+            if (!prefs.Save() && previousError != prefs.Error)
+            {
+                Preferences.Log(new IOException(prefs.Error));
+                tray.ShowBalloonTip(6000, "设置未保存", prefs.Error, ToolTipIcon.Warning);
+            }
+        }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Right) { pointer.Cancel(); Capture = false; menu.Show(this, e.Location); return; }
+            if (e.Button == MouseButtons.Right)
+            {
+                // Let capture loss finish a drag or head press before clearing the click tracker.
+                Capture = false; pointer.Cancel(); menu.Show(this, e.Location); return;
+            }
             if (e.Button != MouseButtons.Left) return;
+            timer.Interval = 16;
             if (Speech != null && Speech.Bubble != null) Speech.Bubble.Hide();
             headPressGesture = false;
             headCandidate = HitHead(e.Location);
@@ -555,7 +598,7 @@ namespace NaiwaCompanion
             if (!Capture && pointer.Held)
             {
                 headCandidate = false; pointer.Cancel();
-                if (headPressGesture && Animation.Head.Held) Animation.Head.Release(Now); else Animation.Release(Now);
+                if (headPressGesture && Animation.Head.Held) Animation.Head.Release(Now); else if (Animation.Dragging) Animation.Release(Now);
                 headPressGesture = false;
                 Location = Clamp(Location, Size); Crawl.Reset(Location); Render(true); Save();
             }
@@ -572,10 +615,41 @@ namespace NaiwaCompanion
             Icon = petIcon; tray.Icon = petIcon; if (previous != null) previous.Dispose();
         }
         protected override void OnFormClosing(FormClosingEventArgs e)
-        { timer.Stop(); if (focusPanel != null) focusPanel.ShutdownPanel(); if (ConversionPanel != null) ConversionPanel.CancelAndWait(); if (PocketPanel != null) PocketPanel.CancelAndWait(); if (TodoPanel != null && !TodoPanel.IsDisposed) TodoPanel.Shutdown(); if (SnippetPanel != null) SnippetPanel.ShutdownPanel(); if (ConversionPanel != null) ConversionPanel.ShutdownPanel(); if (PocketPanel != null) PocketPanel.ShutdownPanel(); if (DropPanel != null) DropPanel.ShutdownPanel(); if (speechPanel != null) speechPanel.ShutdownPanel(); if (Speech != null) Speech.Dispose(); Save(); StopAudio(); base.OnFormClosing(e); }
+        {
+            if (e.CloseReason == CloseReason.UserClosing && SnippetPanel != null && !SnippetPanel.IsDisposed && !SnippetPanel.ConfirmExit())
+            {
+                e.Cancel = true;
+                base.OnFormClosing(e);
+                return;
+            }
+            timer.Stop();
+            if (focusPanel != null) focusPanel.ShutdownPanel();
+            if (ConversionPanel != null) ConversionPanel.CancelAndWait();
+            if (PocketPanel != null) PocketPanel.CancelAndWait();
+            if (TodoPanel != null && !TodoPanel.IsDisposed) TodoPanel.Shutdown();
+            if (SnippetPanel != null) SnippetPanel.ShutdownPanel();
+            if (ConversionPanel != null) ConversionPanel.ShutdownPanel();
+            if (PocketPanel != null) PocketPanel.ShutdownPanel();
+            if (DropPanel != null) DropPanel.ShutdownPanel();
+            if (speechPanel != null) speechPanel.ShutdownPanel();
+            Save(); StopAudio(); base.OnFormClosing(e);
+        }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { if (focusPanel != null && !focusPanel.IsDisposed) focusPanel.Dispose(); if (themePanel != null) themePanel.Dispose(); if (PocketPanel != null) { PocketPanel.CancelAndWait(); PocketPanel.Dispose(); } if (DropPanel != null) DropPanel.Dispose(); if (SnippetPanel != null) SnippetPanel.Dispose(); if (ConversionPanel != null) ConversionPanel.Dispose(); if (speechPanel != null) speechPanel.Dispose(); if (Speech != null) Speech.Dispose(); if (TodoPanel != null) TodoPanel.Dispose(); timer.Dispose(); tray.Visible = false; tray.Dispose(); Font menuFont = menu.Font; menu.Dispose(); menuFont.Dispose(); if (audio != null) audio.Dispose(); if (reactionAudio != null) reactionAudio.Dispose(); if (petIcon != null) petIcon.Dispose(); theme.Dispose(); }
+            if (disposing)
+            {
+                if (PocketPanel != null && !PocketPanel.IsDisposed) PocketPanel.CancelAndWait();
+                if (ConversionPanel != null && !ConversionPanel.IsDisposed) ConversionPanel.CancelAndWait();
+                Form[] windows = { focusPanel, themePanel, PocketPanel, DropPanel, SnippetPanel, ConversionPanel, speechPanel, TodoPanel };
+                foreach (Form window in windows) if (window != null && !window.IsDisposed) window.Dispose();
+                if (Speech != null) Speech.Dispose();
+                timer.Dispose(); tray.Visible = false; tray.Dispose();
+                menu.Dispose();
+                if (audio != null) audio.Dispose();
+                if (reactionAudio != null) reactionAudio.Dispose();
+                if (petIcon != null) petIcon.Dispose();
+                theme.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

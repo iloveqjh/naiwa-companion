@@ -69,7 +69,7 @@ namespace NaiwaCompanion
         {
             Root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             string path = dataDirectory == null ? null : Path.Combine(dataDirectory, "pocket-pins-" + RootKey(Root) + ".json");
-            pinData = new LocalData<PocketPinDocument>(path, ValidPins);
+            pinData = new LocalData<PocketPinDocument>(path, ValidPins, "Items");
             foreach (PocketPin pin in pinData.Value.Items) pins.Add(pin.Name, pin);
         }
 
@@ -183,6 +183,7 @@ namespace NaiwaCompanion
         internal PocketReceipt Stash(string[] sources, CancellationToken cancellation, Action<string> progress)
         {
             PocketReceipt receipt = new PocketReceipt();
+            byte[] buffer = new byte[128 * 1024];
             foreach (string selected in sources)
             {
                 string stage = null;
@@ -198,8 +199,10 @@ namespace NaiwaCompanion
                     FileAttributes attributes = File.GetAttributes(source);
                     if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("暂不复制链接或联接目录，请选择实际文件。");
                     bool directory = (attributes & FileAttributes.Directory) != 0;
-                    List<string> files = new List<string>(), directories = new List<string>();
-                    if (directory) Plan(source, files, directories, cancellation); else files.Add(source);
+                    var files = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+                    var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (directory) Plan(source, files, directories, cancellation);
+                    else files.Add(source, new FileInfo(source));
                     Directory.CreateDirectory(Root);
                     stage = Path.Combine(Root, PendingPrefix + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(stage);
                     string name = Path.GetFileName(source), payload = Path.Combine(stage, name);
@@ -209,15 +212,30 @@ namespace NaiwaCompanion
                         Directory.CreateDirectory(payload);
                         foreach (string child in directories) Directory.CreateDirectory(Path.Combine(payload, child.Substring(source.Length + 1)));
                     }
-                    foreach (string file in files)
+                    int index = 0;
+                    foreach (string file in files.Keys)
                     {
-                        cancellation.ThrowIfCancellationRequested(); progress("正在复制并校验：" + Path.GetFileName(file));
-                        CopyVerified(file, directory ? Path.Combine(payload, file.Substring(source.Length + 1)) : payload, cancellation);
+                        cancellation.ThrowIfCancellationRequested();
+                        progress("复制并校验 " + (++index) + " / " + files.Count + " · " + Path.GetFileName(file));
+                        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) throw new IOException("文件已变成链接，请重新选择。");
+                        string copy = directory ? Path.Combine(payload, file.Substring(source.Length + 1)) : payload;
+                        Conversion.CopyVerified(file, copy, buffer, cancellation);
+                        File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(file));
                     }
                     if (directory)
                     {
-                        List<string> currentFiles = new List<string>(), currentDirectories = new List<string>(); Plan(source, currentFiles, currentDirectories, cancellation);
-                        if (currentFiles.Count != files.Count || currentDirectories.Count != directories.Count || !new HashSet<string>(files, StringComparer.OrdinalIgnoreCase).SetEquals(currentFiles) || !new HashSet<string>(directories, StringComparer.OrdinalIgnoreCase).SetEquals(currentDirectories)) throw new IOException("复制过程中目录内容发生变化，请完成整理后重新拖入。");
+                        var current = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+                        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        Plan(source, current, folders, cancellation);
+                        if (current.Count != files.Count || !directories.SetEquals(folders))
+                            throw new IOException("复制过程中目录内容发生变化，请整理完成后重新拖入。");
+                        foreach (FileInfo before in files.Values)
+                        {
+                            FileInfo after;
+                            if (!current.TryGetValue(before.FullName, out after) || before.Length != after.Length ||
+                                before.LastWriteTimeUtc != after.LastWriteTimeUtc || before.CreationTimeUtc != after.CreationTimeUtc)
+                                throw new IOException("复制过程中「" + before.Name + "」发生变化，请保存后重新拖入。");
+                        }
                     }
                     cancellation.ThrowIfCancellationRequested();
                     // The final move publishes a complete item and never overwrites a name.
@@ -231,41 +249,17 @@ namespace NaiwaCompanion
             }
             return receipt;
         }
-        private static void Plan(string root, List<string> files, List<string> directories, CancellationToken cancellation)
+        private static void Plan(string root, Dictionary<string, FileInfo> files, HashSet<string> directories, CancellationToken cancellation)
         {
             cancellation.ThrowIfCancellationRequested();
             if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new IOException("目录中有链接，未复制此项目。");
-            foreach (FileSystemInfo child in new DirectoryInfo(root).GetFileSystemInfos())
+            foreach (FileSystemInfo child in new DirectoryInfo(root).EnumerateFileSystemInfos())
             {
                 cancellation.ThrowIfCancellationRequested();
                 if ((child.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("目录中有链接「" + child.Name + "」，未复制此项目。");
                 if ((child.Attributes & FileAttributes.Directory) != 0) { directories.Add(child.FullName); Plan(child.FullName, files, directories, cancellation); }
-                else files.Add(child.FullName);
+                else files.Add(child.FullName, (FileInfo)child);
             }
-        }
-        private static void CopyVerified(string source, string destination, CancellationToken cancellation)
-        {
-            if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0) throw new IOException("文件已变成链接，请重新选择。");
-            using (FileStream input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (SHA256 original = SHA256.Create())
-            {
-                using (FileStream output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    byte[] buffer = new byte[1024 * 1024]; int count;
-                    while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
-                    { cancellation.ThrowIfCancellationRequested(); output.Write(buffer, 0, count); original.TransformBlock(buffer, 0, count, buffer, 0); }
-                    original.TransformFinalBlock(new byte[0], 0, 0); output.Flush(true);
-                }
-                cancellation.ThrowIfCancellationRequested();
-                using (SHA256 copied = SHA256.Create()) using (FileStream output = File.OpenRead(destination))
-                {
-                    byte[] buffer = new byte[1024 * 1024]; int count;
-                    while ((count = output.Read(buffer, 0, buffer.Length)) > 0) { cancellation.ThrowIfCancellationRequested(); copied.TransformBlock(buffer, 0, count, buffer, 0); }
-                    copied.TransformFinalBlock(new byte[0], 0, 0);
-                    if (input.Length != output.Length || !Convert.ToBase64String(original.Hash).Equals(Convert.ToBase64String(copied.Hash))) throw new IOException("复制校验未通过，请重新拖入。");
-                }
-            }
-            File.SetLastWriteTimeUtc(destination, File.GetLastWriteTimeUtc(source));
         }
         private string Unique(string name, bool directory)
         {
@@ -282,12 +276,11 @@ namespace NaiwaCompanion
         internal DropChoiceForm(string[] paths, Action<string[]> stash, Action<string[]> convert, Action browse)
             : base("奶蛙 · 处理拖入的文件", 596, 348)
         {
-            Ui.Setup(this, false);
             int listHeight = Math.Max(2, Math.Min(paths.Length, 5)) * 23 + 18;
             int hintAt = 68 + listHeight + 14;
             int actionsAt = hintAt + 68;
             ClientSize = new Size(U(596), U(actionsAt + 62));
-            LabelAt("收到 " + paths.Length + " 项", 24, 18, 548, 36).Font = Ui.Title;
+            Ui.Header(LabelAt("收到 " + paths.Length + " 项", 24, 16, 548, 40), Symbol.Upload);
             Panel card = Ui.Card();
             card.SetBounds(U(24), U(68), U(548), U(listHeight));
             Controls.Add(card);
@@ -324,6 +317,7 @@ namespace NaiwaCompanion
             convertButton.Enabled = supported.Count > 0;
             AddAction("查看口袋", 328, actionsAt, 112, false, delegate { Hide(); browse(); });
             CancelButton = AddAction("取消", 484, actionsAt, 88, false, delegate { Hide(); });
+            Ui.FitDialogToWorkingArea(this);
         }
 
         private Button AddAction(string text, int x, int y, int width, bool primary, EventHandler click)
@@ -340,7 +334,7 @@ namespace NaiwaCompanion
     internal sealed class PocketForm : UtilityForm
     {
         private readonly PocketStore store;
-        private readonly ListView files = new ListView();
+        private readonly ListView files = new FileList();
         private readonly TextBox search = new TextBox();
         private readonly Panel empty;
         private readonly Label status, count, description, emptyTitle, emptyHelp;
@@ -360,32 +354,26 @@ namespace NaiwaCompanion
         {
             store = pocket;
             conversion = onConvert;
-            Ui.Setup(this, false);
-            LabelAt("文件口袋", 24, 18, 696, 36).Font = Ui.Title;
-            description = LabelAt("", 24, 58, 696, 25);
-            description.ForeColor = Ui.Muted;
+            Ui.Header(LabelAt("文件口袋", 24, 16, 350, 40), Symbol.Folder);
+            description = LabelAt("", 24, 65, 337, 25);
+            description.ForeColor = Ui.Muted; description.Font = Ui.Small;
 
-            add = AddAction("添加文件…", 24, 101, 116, true, delegate { ChooseFiles(); });
-            AddAction("打开文件夹", 150, 101, 116, false, delegate { TryAction(store.OpenFolder); });
-            AddAction("刷新", 276, 101, 76, false, delegate { RefreshFiles(); });
-            Label searchLabel = LabelAt("搜索文件名", 378, 78, 240, 20);
+            add = AddAction("添加文件…", 604, 17, 116, true, delegate { ChooseFiles(); });
+            AddAction("打开文件夹", 476, 17, 116, false, delegate { TryAction(store.OpenFolder); });
+            AddAction("刷新", 392, 17, 74, false, delegate { RefreshFiles(); });
+            Label searchLabel = LabelAt("搜索文件名", 24, 107, 92, 24);
             searchLabel.Font = Ui.Small;
             searchLabel.ForeColor = Ui.Muted;
             Panel searchFrame = Ui.Card();
-            searchFrame.SetBounds(U(376), U(101), U(266), U(38));
-            searchFrame.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (Pen edge = new Pen(search.Focused ? Ui.Accent : Ui.Border))
-                    e.Graphics.DrawRectangle(edge, 0, 0, searchFrame.Width - 1, searchFrame.Height - 1);
-            };
+            searchFrame.SetBounds(U(114), U(98), U(527), U(38));
             searchFrame.Click += delegate { search.Focus(); };
             search.AccessibleName = "搜索文件名";
             search.BorderStyle = BorderStyle.None;
             search.BackColor = Ui.Surface;
             search.ForeColor = Ui.Text;
-            search.SetBounds(U(10), U(10), U(246), U(24));
-            search.GotFocus += delegate { searchFrame.Invalidate(); };
-            search.LostFocus += delegate { searchFrame.Invalidate(); };
+            search.SetBounds(U(12), U(9), U(503), U(24));
+            search.GotFocus += delegate { ((SurfacePanel)searchFrame).Highlight = true; searchFrame.Invalidate(); };
+            search.LostFocus += delegate { ((SurfacePanel)searchFrame).Highlight = false; searchFrame.Invalidate(); };
             search.KeyDown += delegate(object sender, KeyEventArgs e)
             {
                 if (e.KeyCode != Keys.Escape || search.TextLength == 0) return;
@@ -394,24 +382,24 @@ namespace NaiwaCompanion
             };
             searchFrame.Controls.Add(search);
             Controls.Add(searchFrame);
-            clearSearch = AddAction("清空", 652, 101, 68, false, delegate { search.Clear(); search.Focus(); });
+            clearSearch = AddAction("清空", 652, 98, 68, false, delegate { search.Clear(); search.Focus(); });
             count = LabelAt("", 512, 398, 208, 21);
             count.Font = Ui.Small;
             count.TextAlign = ContentAlignment.MiddleRight;
             count.ForeColor = Ui.Muted;
 
             Ui.StyleList(files);
-            files.SetBounds(U(24), U(151), U(696), U(240));
+            files.SetBounds(U(24), U(150), U(696), U(240));
             files.View = View.Details;
             files.FullRowSelect = true;
             files.HideSelection = false;
             files.ShowItemToolTips = true;
             files.AccessibleName = "口袋文件列表";
-            files.Columns.Add("名称", U(274));
+            files.Columns.Add("名称", U(252));
             files.Columns.Add("类型", U(84));
             files.Columns.Add("大小", U(94));
             files.Columns.Add("修改时间", U(156));
-            files.Columns.Add("状态", U(64));
+            files.Columns.Add("状态", U(86));
             Controls.Add(files);
             files.DoubleClick += delegate { RevealSelected(); };
             files.SelectedIndexChanged += delegate { if (!refreshing) UpdateActions(); };
@@ -432,18 +420,18 @@ namespace NaiwaCompanion
             location.AccessibleName = "文件口袋位置";
             tips.SetToolTip(location, store.Root);
 
-            locate = AddAction("定位所选项目", 24, 429, 124, false, delegate { RevealSelected(); });
-            convert = AddAction("转换所选文件…", 158, 429, 140, false, delegate { ConvertSelected(); });
-            pin = AddAction("置顶", 308, 429, 108, false, delegate { TogglePin(); });
+            locate = AddAction("定位所选项目", 442, 429, 124, false, delegate { RevealSelected(); });
+            convert = AddAction("转换所选文件…", 578, 429, 142, true, delegate { ConvertSelected(); });
+            pin = AddAction("置顶", 24, 429, 108, false, delegate { TogglePin(); });
             pin.AccessibleName = "管理所选项目的置顶";
-            cancel = AddAction("取消暂存", 608, 429, 112, false, delegate
+            cancel = AddAction("取消暂存", 144, 429, 112, false, delegate
             {
                 if (cancellation == null) return;
                 cancellation.Cancel();
                 cancel.Enabled = false;
                 SetStatus("正在取消暂存…", false);
             });
-            details = AddAction("查看失败详情", 580, 429, 140, false, delegate
+            details = AddAction("查看失败详情", 144, 429, 140, false, delegate
             {
                 MessageBox.Show(this, String.Join(Environment.NewLine, failures), "未能暂存的项目", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             });
@@ -456,7 +444,14 @@ namespace NaiwaCompanion
             EnableDrop(empty);
             EnableDrop(emptyTitle);
             EnableDrop(emptyHelp);
-            search.TextChanged += delegate { RebuildList(false); };
+            search.TextChanged += delegate
+            {
+                if (!Busy && !readFailed && status.ForeColor != Ui.Error && (failures == null || failures.Count == 0))
+                    SetStatus(store.PinNotice, !store.CanPin);
+                RebuildList(false);
+            };
+            tips.SetToolTip(search, "Ctrl+F 搜索，Esc 清空，F5 刷新");
+            Ui.FitDialogToWorkingArea(this);
             Activated += delegate { RefreshFiles(); };
             RefreshFiles();
         }
@@ -464,7 +459,8 @@ namespace NaiwaCompanion
         private Label CenteredLabel(string text, Font font, Color color, int y)
         {
             Label label = new Label { Text = text, Font = font, ForeColor = color, TextAlign = ContentAlignment.MiddleCenter };
-            label.SetBounds(0, U(y), empty.Width, U(26));
+            label.BackColor = Color.Transparent;
+            label.SetBounds(U(4), U(y), empty.Width - U(8), U(26));
             return label;
         }
 
@@ -634,6 +630,8 @@ namespace NaiwaCompanion
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == Keys.F5) { RefreshFiles(); return true; }
+            if (keyData == Keys.Escape && search.Focused && search.TextLength > 0) { search.Clear(); return true; }
             if (keyData == (Keys.Control | Keys.F))
             {
                 search.Focus();
